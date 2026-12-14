@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14213d">
+<title>Accent Coach</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Accent Coach</h1>
+  <nav>
+    <button data-tab="train" class="active">Entraînement</button>
+    <button data-tab="chat">Conversation</button>
+    <button data-tab="words">Mes mots</button>
+    <button data-tab="settings" aria-label="Réglages">⚙</button>
+  </nav>
+</header>
+
+<p id="unsupported" class="notice" hidden>Ce navigateur ne propose pas la reconnaissance vocale. Utilise Chrome (Android ou ordinateur) ou Safari récent. Tu peux quand même écrire dans l'onglet Conversation.</p>
+
+<main>
+  <section id="train" class="tab active">
+    <p class="focus" id="focus"></p>
+    <p class="target" id="target"></p>
+    <div class="row">
+      <button id="listen">🔊 Écouter</button>
+      <button id="slow">🐢 Lentement</button>
+      <button id="next">Phrase suivante</button>
+    </div>
+    <div id="trainResult" class="result"></div>
+    <details>
+      <summary>Travailler ma propre phrase</summary>
+      <div class="row"><input id="custom" placeholder="Écris une phrase en anglais" autocomplete="off"><button id="useCustom">OK</button></div>
+    </details>
+  </section>
+
+  <section id="chat" class="tab">
+    <div id="messages" class="messages"></div>
+    <form id="typeForm" class="row"><input id="typed" placeholder="Ou écris ici" autocomplete="off"><button>Envoyer</button></form>
+  </section>
+
+  <section id="words" class="tab">
+    <p class="hint">Les mots que la machine n'a pas reconnus, du plus fréquent au moins fréquent. Touche un mot pour l'écouter.</p>
+    <ul id="wordList"></ul>
+    <button id="clearWords" class="quiet">Tout effacer</button>
+  </section>
+
+  <section id="settings" class="tab">
+    <label>Clé d'API Anthropic (facultative, pour le mode Conversation)
+      <input id="apiKey" type="password" placeholder="sk-ant-…" autocomplete="off"></label>
+    <p class="hint">La clé reste dans ce navigateur et n'est envoyée qu'à Anthropic. Sans clé, l'appli fonctionne quand même : entraînement et coloration.</p>
+    <label>Modèle
+      <select id="model">
+        <option value="claude-haiku-5-5">Haiku 5.5 (le moins cher)</option>
+        <option value="claude-sonnet-5-5">Sonnet 5.5</option>
+        <option value="claude-opus-5-5">Opus 5.5</option>
+      </select></label>
+    <label>À propos de moi (donné à l'IA à chaque conversation)
+      <textarea id="profile" rows="3" placeholder="Ex. : francophone, niveau B2-C1, je veux travailler mon intonation."></textarea></label>
+    <label class="check"><input id="speakReplies" type="checkbox" checked> Lire les réponses à voix haute</label>
+  </section>
+</main>
+
+<footer id="micBar">
+  <p id="interim" class="interim"></p>
+  <button id="mic" aria-label="Parler">🎤</button>
+  <p id="micHint" class="hint">Touche pour parler</p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
