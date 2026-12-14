@@ -12,8 +12,9 @@ export const ENGINE = "scorer-1";
 let scorer = null;
 let ready = null, ort = null, session = null, vocab = null, dict = null;
 
-async function cached(url, onProgress) {
-  const cache = "caches" in self ? await caches.open("accent-coach-model-" + MODEL.version) : null;
+// Downloads a model file once and keeps it in the browser's cache storage (name: one per model version).
+export async function cached(url, onProgress, cacheName = "accent-coach-model-" + MODEL.version) {
+  const cache = "caches" in self ? await caches.open(cacheName) : null;
   let res = cache && (await cache.match(url));
   if (!res) {
     res = await fetch(url);
@@ -46,6 +47,9 @@ export function loadDetector(onStatus = () => {}) {
     onStatus("");
   })().catch((e) => { ready = null; throw e; }));
 }
+
+// The onnxruntime-web module, once loadDetector() has run (shared with the model voice, engine/tts.js).
+export const runtime = () => ort;
 
 // Any recording the browser can decode -> mono 16 kHz samples.
 export async function decodeTo16k(blob) {

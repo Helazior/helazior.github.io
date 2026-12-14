@@ -101,3 +101,10 @@ h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left
 .gp.mid { background: color-mix(in srgb, var(--warn) 20%, transparent); }
 .gp.low { background: color-mix(in srgb, var(--bad) 20%, transparent); }
 .gwhy { margin: 6px 0 0; }
+/* free speech, phrase by phrase */
+.phrases { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.ph { text-align: left; display: flex; gap: 8px; align-items: baseline; border: 1px solid transparent; }
+.ph .pht { flex: 1; }
+.ph .phs { font-weight: 700; color: var(--accent); white-space: nowrap; }
+.ph.active { border-color: var(--accent); }
+.gsum { font-weight: 700; margin: 4px 0; }

@@ -2,6 +2,8 @@ import { compareSentences } from "./diff.js";
 import { SENTENCES, PROMPTS, slug, guessRhythm, loadStress, stressPattern } from "./sentences.js";
 import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUtterances, exportZip } from "./data.js";
 import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
+import { loadTts, synthesize, wavBlob, VOICE } from "./engine/tts.js";
+import { splitPhrases } from "./engine/segment.js";
 import { loadAsr, transcribe } from "./engine/asr.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
@@ -10,7 +12,7 @@ import { analyseStress } from "./engine/stress.js";
 import { measure, globalScore, PART_NAMES } from "./engine/global.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.8.0";
+const APP_VERSION = "0.9.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -98,16 +100,21 @@ function showTarget() {
 }
 $("modeRead").addEventListener("click", () => { freeMode = false; showTarget(); });
 $("modeFree").addEventListener("click", () => { freeMode = true; showTarget(); });
-// Model voice: the generated British reference when the sentence has one, else the device voice.
+// Model voice: the British reference of the sentence (stored in refs/, or generated on the device for any other
+// sentence once the detector is on), else the device voice.
 const player = new Audio();
-async function listen(rate) {
-  const url = `refs/${slug(target.text)}.mp3`;
+function play(url, rate = 1) {
+  speechSynthesis?.cancel();
+  player.src = url; player.playbackRate = rate; player.preservesPitch = true;
+  return player.play();
+}
+const hasRef = (text) => SENTENCES.some((x) => x.text === text);   // the prepared sentences have a stored reference in refs/
+async function listen(rate, text = target.text) {
   try {
-    if (!(await fetch(url, { method: "HEAD" })).ok) throw 0;
-    speechSynthesis?.cancel();
-    player.src = url; player.playbackRate = rate; player.preservesPitch = true;
-    await player.play();
-  } catch { speak(target.text, rate === 1 ? 1 : 0.65); }
+    if (hasRef(text)) return await play(`refs/${slug(text)}.mp3`, rate);
+    if (!detectorWanted()) throw 0;
+    await play((await modelVoice(text, detectorStatus)).url, rate);
+  } catch { speak(text, rate === 1 ? 1 : 0.65); }
 }
 $("listen").addEventListener("click", () => listen(1));
 $("slow").addEventListener("click", () => listen(0.7));
@@ -380,18 +387,28 @@ async function endTurn() {
   }
   // Sound-by-sound analysis: on the expected sentence when reading, on what was understood otherwise.
   const said = t.mode === "read" ? t.expected : text;
-  if (audio) deepAnalyse(id, audio, said || null, t.mode === "read" ? t.expected : null);
+  if (audio) deepAnalyse(id, audio, said || null, t.mode === "read" ? t.expected : null, { free: t.mode === "free" });
 }
 
-// Free speech without dictation: the learner types what they said, and we analyse the recording on it.
-function askWhatWasSaid(id, audio) {
-  $("deep").innerHTML = `<p class="hint">Je n'ai pas réussi à comprendre de mots. Pour analyser les sons, écris ce que tu viens de dire :</p>
+// When the recogniser understood nothing, or understood something else: the learner types what they said, and
+// the recording (or the phrase of free speech) is analysed on that text.
+function askWhatWasSaid(ctx = lastAnalysed, failed = true) {
+  const box = ctx.phrase ? $("phraseDeep") : $("deep");
+  box.innerHTML = `<p class="hint">${failed ? "Je n'ai pas réussi à comprendre de mots. " : ""}Pour analyser les sons, écris ce que tu viens de dire :</p>
     <div class="row"><input id="saidText" placeholder="What I just said…" autocomplete="off"><button id="saidOk">Analyser</button></div>`;
-  $("saidOk").addEventListener("click", () => {
+  $("saidOk").addEventListener("click", async () => {
     const said = $("saidText").value.trim();
     if (!said) return;
-    if (id) updateUtterance(id, { typed: said });
-    deepAnalyse(id, audio, said, null);
+    if (ctx.phrase) {
+      const { take, i } = ctx.phrase;
+      take.phrases[i].text = said; take.phrases[i].typed = true; take.results[i] = null;
+      take.box.querySelector(`[data-ph="${i}"] .pht`).textContent = said;
+      return showPhrase(take, i);
+    }
+    if (ctx.id) updateUtterance(ctx.id, { typed: said });
+    box.innerHTML = `<p class="hint">Analyse des sons et de l'intonation…</p>`;
+    const out = await serial(() => analyseSentence({ id: ctx.id, pcm: ctx.pcm, text: said, understood: null, save: (f) => ctx.id && updateUtterance(ctx.id, f) }));
+    box.innerHTML = out.html + feedbackHtml(ctx.id);
   });
 }
 
@@ -501,27 +518,118 @@ function contourSvg(user, ref) {
 
 const currentRhythm = (text) => SENTENCES.find((x) => x.text === text)?.rhythm || guessRhythm(text);
 
-let lastAnalysed = null;
-async function deepAnalyse(id, audio, text, expected) {
-  lastAnalysed = { id, audio };
+let lastAnalysed = null;   // { id, audio, pcm, phrase? }: what "corriger le texte" re-analyses
+// The models cannot run two analyses at once: every analysis waits for the previous one.
+let queue = Promise.resolve();
+const serial = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
+
+// Model voice of a sentence, with its melody measured like the learner's: the stored reference (refs/) for the
+// prepared sentences, otherwise generated on the device (engine/tts.js). { url, ref } or an error.
+const voices = new Map();
+function modelVoice(text, onStatus = () => {}) {
+  if (!voices.has(text)) voices.set(text, (async () => {
+    if (hasRef(text)) { try { const r = await fetch(`refs/${slug(text)}.json`); if (r.ok) return { url: `refs/${slug(text)}.mp3`, ref: await r.json() }; } catch { /* generate it */ } }
+    await loadTts(onStatus);
+    onStatus("Génération de la voix modèle…");
+    const { samples, sampleRate } = await synthesize(text);
+    const blob = wavBlob(samples, sampleRate), res = await analyse(await decodeTo16k(blob), text);
+    onStatus("");
+    return { url: URL.createObjectURL(blob), ref: res.error ? null : { voice: VOICE.name, prosody: res.prosody } };
+  })().catch((e) => { voices.delete(text); throw e; }));
+  return voices.get(text);
+}
+
+const feedbackHtml = (id) => `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +
+  `<input id="fbNote" placeholder="Remarque facultative (ex. : j'ai fait exprès de dire « zis »)" autocomplete="off">`;
+
+async function deepAnalyse(id, audio, text, expected, { free = false } = {}) {
   const box = $("deep");
   if (!detectorWanted()) { box.innerHTML = ""; return; }
   box.innerHTML = `<p class="hint">Analyse des sons et de l'intonation…</p>`;
-  let result, ref = null, understood = null, pcm = null, fromRecogniser = false;
-  try {
-    await loadDetector(detectorStatus);
-    pcm = await decodeTo16k(audio);
-    // What a listener would understand (speech recognition on the device). Also gives the text in free speech.
-    try { understood = await transcribe(pcm); } catch { understood = null; }
-    if (id && understood !== null) updateUtterance(id, { understood });
-    if (!text) {
-      if (!understood || !/[a-z]/i.test(understood)) return askWhatWasSaid(id, audio);
-      text = understood; fromRecogniser = true;
-    }
-    result = await analyse(pcm, text);
-    if (expected) { try { const r = await fetch(`refs/${slug(expected)}.json`); if (r.ok) ref = await r.json(); } catch { /* no reference for this sentence */ } }
-  } catch (e) { result = { error: String(e?.message || e) }; }
-  if (result.error) { box.innerHTML = result.overall?.verdict === "silence" ? `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>` : `<p class="hint">Analyse impossible : ${esc(result.error)}</p>`; if (id) updateUtterance(id, { analysis: result }); return; }
+  freeTake = null;
+  let pcm;
+  try { await loadDetector(detectorStatus); pcm = await decodeTo16k(audio); }
+  catch (e) { box.innerHTML = `<p class="hint">Analyse impossible : ${esc(String(e?.message || e))}</p>`; return; }
+  lastAnalysed = { id, audio, pcm };
+  if (free) return freeSpeech(id, audio, pcm);
+  // What a listener would understand (speech recognition on the device). Also gives the text when none was given.
+  let understood = null, fromRecogniser = false;
+  try { understood = await transcribe(pcm); } catch { understood = null; }
+  if (id && understood !== null) updateUtterance(id, { understood });
+  if (!text) {
+    if (!understood || !/[a-z]/i.test(understood)) return askWhatWasSaid();
+    text = understood; fromRecogniser = true;
+  }
+  const out = await serial(() => analyseSentence({ id, pcm, text, expected, understood, fromRecogniser, save: (f) => id && updateUtterance(id, f), onStatus: (m) => { box.innerHTML = `<p class="hint">${esc(m || "Analyse des sons et de l'intonation…")}</p>`; } }));
+  box.innerHTML = out.html + feedbackHtml(id);
+}
+
+// Free speech: cut into phrases at the pauses, each one recognised, then analysed exactly like a read sentence,
+// with the model voice saying what was understood. The phrase shown first is analysed first, the others follow.
+let freeTake = null;
+async function freeSpeech(id, audio, pcm) {
+  const box = $("deep");
+  box.innerHTML = `<p class="hint">Je découpe ton enregistrement en phrases…</p>`;
+  const parts = splitPhrases(pcm), phrases = [];
+  for (const [i, p] of parts.entries()) {
+    box.innerHTML = `<p class="hint">Je transcris la phrase ${i + 1} sur ${parts.length}…</p>`;
+    const seg = pcm.slice(Math.round(p.start * 16000), Math.round(p.end * 16000));
+    let text = "";
+    try { text = (await transcribe(seg)) || ""; } catch { text = ""; }
+    if (/[a-z]/i.test(text)) phrases.push({ ...p, pcm: seg, text });
+  }
+  if (!phrases.length) return askWhatWasSaid();
+  if (id) updateUtterance(id, { understood: phrases.map((p) => p.text).join(" "), phrases: phrases.map(({ start, end, text }) => ({ start, end, text })) });
+  const take = (freeTake = { id, audio, phrases, results: [], marks: [], current: 0, box });
+  box.innerHTML = `<h2>Ce que tu as dit, phrase par phrase</h2>` +
+    `<p class="legend">Chaque phrase est analysée comme une phrase lue, sur ce que j'ai compris. Un mot compris de travers était donc mal prononcé. Touche une phrase pour voir son détail.</p>` +
+    `<p class="gsum" id="phSum"></p><div class="phrases">${phrases.map((p, i) => `<button class="ph" data-ph="${i}"><b>${i + 1}.</b> <span class="pht">${esc(p.text)}</span><span class="phs"></span></button>`).join("")}</div>` +
+    `<div class="row"><button id="phMe">▶ Ma phrase</button><button id="phModel">▶ Voix modèle</button><button id="phSlow">▶ Lentement</button></div>` +
+    `<div id="phraseDeep"></div>` + feedbackHtml(id);
+  showPhrase(take, 0);
+  for (;;) {   // the other phrases, in the background, to show their marks
+    const i = [take.current, ...take.phrases.keys()].find((k) => !take.results[k]);
+    if (i === undefined || freeTake !== take) break;
+    await phraseResult(take, i).catch(() => {});
+  }
+}
+function phraseResult(take, i) {
+  const p = take.phrases[i];
+  return (take.results[i] ||= serial(() => analyseSentence({
+    id: take.id, pcm: p.pcm, text: p.text, understood: p.typed ? null : p.text, fromRecogniser: !p.typed, phrase: true,
+    save: (f) => { take.marks[i] = { ...take.marks[i], ...f }; if (take.id) updateUtterance(take.id, { phraseResults: take.marks.map((m, k) => ({ text: take.phrases[k].text, total: m?.global?.total ?? null, measures: m?.measures ?? null })) }); },
+    onStatus: (m) => { if (take.current === i && m) $("phraseDeep").innerHTML = `<p class="hint">${esc(m)}</p>`; },
+  })).then((out) => {
+    const chip = take.box.querySelector(`[data-ph="${i}"] .phs`);
+    if (chip) chip.textContent = out.total !== null ? out.total.toFixed(1).replace(".", ",") : "–";
+    const done = take.results.filter(Boolean).length === take.phrases.length;
+    if (done) Promise.all(take.results).then((rs) => {
+      const ts = rs.map((r) => r.total).filter((x) => x !== null);
+      if (ts.length && freeTake === take) $("phSum").textContent = `Note moyenne sur ${ts.length} phrase${ts.length > 1 ? "s" : ""} : ${(ts.reduce((a, b) => a + b, 0) / ts.length).toFixed(1).replace(".", ",")} / 10`;
+    });
+    return out;
+  }));
+}
+async function showPhrase(take, i) {
+  take.current = i;
+  lastAnalysed = { id: take.id, audio: take.audio, pcm: take.phrases[i].pcm, phrase: { take, i } };
+  take.box.querySelectorAll(".ph").forEach((b) => b.classList.toggle("active", Number(b.dataset.ph) === i));
+  $("phraseDeep").innerHTML = `<p class="hint">Analyse de la phrase ${i + 1}…</p>`;
+  const out = await phraseResult(take, i).catch((e) => ({ html: `<p class="hint">Analyse impossible : ${esc(String(e?.message || e))}</p>` }));
+  if (freeTake === take && take.current === i) $("phraseDeep").innerHTML = out.html;
+}
+
+// Analysis of one sentence: read, typed, or one phrase of free speech. Returns { html, total }.
+// save(fields) stores the results with the recording; onStatus(text) shows progress.
+async function analyseSentence({ id, pcm, text, expected = null, understood = null, fromRecogniser = false, phrase = false, save = () => {}, onStatus = () => {} }) {
+  let result, ref = null;
+  try { result = await analyse(pcm, text); } catch (e) { result = { error: String(e?.message || e) }; }
+  if (result.error) {
+    save({ analysis: result });
+    return { total: null, html: result.overall?.verdict === "silence" ? `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>` : `<p class="hint">Analyse impossible : ${esc(result.error)}</p>` };
+  }
+  // the model voice saying the same sentence, for the melody (generated on the device when not prepared)
+  if (result.overall.verdict !== "silence") { try { ref = (await modelVoice(expected || text, onStatus)).ref; } catch { ref = null; } }
   // Listener test: which expected words were understood as something else?
   let listener = "";
   const misheard = new Map();
@@ -532,11 +640,12 @@ async function deepAnalyse(id, audio, text, expected) {
       listener = `<h2>Ce qu'un auditeur comprendrait</h2><p class="heard">« ${esc(understood || "…")} »</p>` +
         `<ul class="notes">${d.words.filter((w) => w.status !== "ok").map((w) => `<li><span><b>${esc(w.word)}</b> : ${w.status === "missing" ? "pas compris" : `compris « ${esc(w.heard)} »`}.</span><button data-say="${esc(w.word)}">🔊</button></li>`).join("") || "<li>Tous les mots ont été compris.</li>"}</ul>`;
     } else {
-      listener = `<h2>Ce que j'ai compris</h2><p class="heard">« ${esc(understood)} »</p><p class="legend">L'analyse porte sur cette phrase. Si ce n'est pas ce que tu as dit, c'est que ces mots-là n'étaient pas compréhensibles : <button id="fixText">corriger le texte</button></p>`;
+      listener = phrase ? `<p class="legend">Si ce n'est pas ce que tu voulais dire, c'est que ces mots-là n'étaient pas compréhensibles. <button id="fixText">Corriger le texte</button></p>`
+        : `<h2>Ce que j'ai compris</h2><p class="heard">« ${esc(understood)} »</p><p class="legend">L'analyse porte sur cette phrase. Si ce n'est pas ce que tu as dit, c'est que ces mots-là n'étaient pas compréhensibles : <button id="fixText">corriger le texte</button></p>`;
     }
   }
   const cmp = ref ? compareProsody(result.prosody, ref.prosody) : null;
-  if (id) updateUtterance(id, { analysis: { ...result, comparison: cmp && { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: ref && { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
+  save({ analysis: { ...result, comparison: cmp && { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: ref && { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
 
   const o = result.overall, pct = Math.round(o.match * 100), note = o.score !== undefined ? Math.round(o.score * 100) / 10 : null;
   const gone = o.verdict === "silence" || o.verdict === "wrong";
@@ -550,10 +659,10 @@ async function deepAnalyse(id, audio, text, expected) {
   // learned from examiners' marks (engine/global.js).
   const rhythm = currentRhythm(expected || text);
   const stress = !gone && pcm ? analyseStress(pcm, result, rhythm, stressPattern) : null;
-  if (id) updateUtterance(id, { stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100) } });
+  save({ stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100) } });
   const values = !gone && pcm ? measure(result, pcm, { reference: expected || (fromRecogniser ? null : text), understood, rhythm, stress }) : null;
   const g = values ? globalScore(values) : null;
-  if (id && values) updateUtterance(id, { measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
+  if (values) save({ measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
   const known = result.words.filter((w) => w.known);
   const flags = cmp && !gone ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
   // A word is red when the trained scorer is confident it is bad, or when the listener test understood another word.
@@ -609,7 +718,7 @@ async function deepAnalyse(id, audio, text, expected) {
       `<p class="gwhy">À travailler en premier : <b>${PART_NAMES[first.n].toLowerCase()}</b>${first.x.reason ? `, ${esc(first.x.reason)}` : ""}.</p>` +
       (accent.size ? `<p class="legend">Accent français repéré, pas compté dans la note : ${[...accent].map(([label, ws]) => `${esc(label)} (${esc([...new Set(ws)].join(", "))})`).join(" ; ")}.</p>` : "") + `</div>`;
   }
-  box.innerHTML = globalHtml +
+  const html = globalHtml +
     `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` + listener +
     (gone ? "" : `<h2>Phonétique</h2>` + phoTable + `<ul class="notes">${fixNotes.join("") || "<li>Aucun son à corriger repéré.</li>"}</ul>` +
       `<h2>Mots à revoir</h2><ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les mots.</li>"}</ul>` +
@@ -620,14 +729,20 @@ async function deepAnalyse(id, audio, text, expected) {
     (gone ? "" : `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
       `<p class="legend">Ce graphique montre la hauteur de ta voix (grave en bas, aigu en haut), pas sa force. Un écart sur un petit mot ne compte pas : regarde surtout si ta voix monte et descend aux mêmes endroits que le modèle sur les mots importants.</p>` +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
-      `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`)) +
-    `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +
-    `<input id="fbNote" placeholder="Remarque facultative (ex. : j'ai fait exprès de dire « zis »)" autocomplete="off">`;
+      `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`));
+  return { html, total: g ? g.total : null };
 }
 $("deep").addEventListener("click", (e) => {
   const say = e.target.closest("button[data-say]");
   if (say) return speak(say.dataset.say, 0.8);
-  if (e.target.id === "fixText" && lastAnalysed) return askWhatWasSaid(lastAnalysed.id, lastAnalysed.audio);
+  if (e.target.id === "fixText" && lastAnalysed) return askWhatWasSaid(lastAnalysed, false);
+  const ph = e.target.closest("button[data-ph]");
+  if (ph && freeTake) return showPhrase(freeTake, Number(ph.dataset.ph));
+  if (freeTake && ["phMe", "phModel", "phSlow"].includes(e.target.id)) {
+    const p = freeTake.phrases[freeTake.current];
+    if (e.target.id === "phMe") return play(URL.createObjectURL(wavBlob(p.pcm, 16000)));
+    return listen(e.target.id === "phSlow" ? 0.7 : 1, p.text);
+  }
   const b = e.target.closest("button[data-fb]");
   if (!b) return;
   const id = Number(b.parentElement.dataset.id);
