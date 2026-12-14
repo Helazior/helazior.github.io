@@ -1,5 +1,6 @@
 import { compareSentences } from "./diff.js";
-import { SENTENCES } from "./sentences.js";
+import { SENTENCES, PROMPTS } from "./sentences.js";
+import { saveUtterance, countUtterances, clearUtterances, exportZip } from "./data.js";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -62,17 +63,30 @@ $("clearWords").addEventListener("click", () => { store.set("words", {}); render
 // ---------- Training ----------
 let sentenceIndex = store.get("sentenceIndex", 0) % SENTENCES.length;
 let target = SENTENCES[sentenceIndex];
+let freeMode = false;
+let promptIndex = store.get("promptIndex", 0) % PROMPTS.length;
 function showTarget() {
-  $("focus").textContent = target.focus ? "On travaille : " + target.focus : "";
-  $("target").textContent = target.text;
+  $("modeRead").classList.toggle("active", !freeMode);
+  $("modeFree").classList.toggle("active", freeMode);
+  $("listen").hidden = $("slow").hidden = $("customBox").hidden = freeMode;
+  $("next").textContent = freeMode ? "Sujet suivant" : "Phrase suivante";
+  $("focus").textContent = freeMode ? "Parle librement en anglais, 20 à 30 secondes, comme dans une vraie conversation." : target.focus ? "On travaille : " + target.focus : "";
+  $("target").textContent = freeMode ? PROMPTS[promptIndex] : target.text;
   $("trainResult").innerHTML = "";
 }
+$("modeRead").addEventListener("click", () => { freeMode = false; showTarget(); });
+$("modeFree").addEventListener("click", () => { freeMode = true; showTarget(); });
 $("listen").addEventListener("click", () => speak(target.text));
 $("slow").addEventListener("click", () => speak(target.text, 0.65));
 $("next").addEventListener("click", () => {
-  sentenceIndex = (sentenceIndex + 1) % SENTENCES.length;
-  store.set("sentenceIndex", sentenceIndex);
-  target = SENTENCES[sentenceIndex];
+  if (freeMode) {
+    promptIndex = (promptIndex + 1) % PROMPTS.length;
+    store.set("promptIndex", promptIndex);
+  } else {
+    sentenceIndex = (sentenceIndex + 1) % SENTENCES.length;
+    store.set("sentenceIndex", sentenceIndex);
+    target = SENTENCES[sentenceIndex];
+  }
   showTarget();
 });
 $("useCustom").addEventListener("click", () => {
@@ -179,47 +193,134 @@ $("typeForm").addEventListener("submit", (e) => {
   if (text) { $("typed").value = ""; sendChat(text); }
 });
 
-// ---------- Microphone (browser speech recognition) ----------
+// ---------- Microphone: speech recognition + audio recording ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition = null, listening = false;
-if (!SR) {
-  $("unsupported").hidden = false;
-  $("mic").disabled = true;
-  $("micHint").textContent = "Micro indisponible dans ce navigateur";
-} else {
-  recognition = new SR();
+const canRecord = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const recognition = SR ? new SR() : null;
+let turn = null; // the utterance in progress
+
+function micUi(on, hint) {
+  $("mic").classList.toggle("on", on);
+  if (hint) $("micHint").textContent = hint;
+}
+
+async function startTurn() {
+  const mode = currentTab === "chat" ? "chat" : freeMode ? "free" : "read";
+  turn = {
+    mode, expected: mode === "read" ? target.text : null, prompt: mode === "free" ? PROMPTS[promptIndex] : null,
+    startedAt: Date.now(), text: "", confidence: null, recognitionError: null,
+    recorder: null, stream: null, chunks: [], recognising: false, stopping: false,
+  };
+  const t = turn;
+  speechSynthesis?.cancel();
+  if (canRecord && store.get("record", true)) {
+    try {
+      // Raw microphone signal: the phone's noise/echo processing would distort what we want to measure.
+      t.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      t.recorder = new MediaRecorder(t.stream);
+      t.recorder.ondataavailable = (e) => e.data.size && t.chunks.push(e.data);
+      t.recorder.start();
+    } catch { t.recorder = null; }
+  }
+  if (recognition) startRecognition(t);
+  if (!t.recorder && !t.recognising) { turn = null; return micUi(false, "Autorise le micro pour ce site dans le navigateur"); }
+  micUi(true, "Je t'écoute… touche pour arrêter");
+}
+
+function startRecognition(t) {
   recognition.lang = "en-GB";
   recognition.interimResults = true;
-  recognition.continuous = false;
-  let finalText = "", confidence = 1;
-  recognition.onstart = () => { listening = true; finalText = ""; $("mic").classList.add("on"); $("micHint").textContent = "Je t'écoute… touche pour arrêter"; };
+  recognition.continuous = t.mode === "free";
+  t.lastStart = Date.now();
+  try { recognition.start(); t.recognising = true; } catch { t.recognising = false; }
+}
+
+if (recognition) {
   recognition.onresult = (e) => {
+    if (!turn) return;
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      if (r.isFinal) { finalText += r[0].transcript + " "; confidence = r[0].confidence || 1; } else interim += r[0].transcript;
+      if (r.isFinal) { turn.text += r[0].transcript + " "; turn.confidence = r[0].confidence || null; } else interim += r[0].transcript;
     }
-    $("interim").textContent = (finalText + interim).trim();
+    $("interim").textContent = (turn.text + interim).trim();
   };
-  recognition.onerror = (e) => {
-    $("micHint").textContent =
-      e.error === "not-allowed" ? "Autorise le micro pour ce site dans le navigateur" :
-      e.error === "no-speech" ? "Je n'ai rien entendu, réessaie" : "Erreur micro : " + e.error;
-  };
+  recognition.onerror = (e) => { if (turn && e.error !== "no-speech" && e.error !== "aborted") turn.recognitionError = e.error; };
   recognition.onend = () => {
-    listening = false;
-    $("mic").classList.remove("on");
-    const text = finalText.trim();
-    $("interim").textContent = "";
-    if (!text) return;
-    $("micHint").textContent = "Touche pour parler";
-    if (currentTab === "chat") sendChat(text, confidence); else gradeTraining(text);
+    const t = turn;
+    if (!t) return;
+    t.recognising = false;
+    if (t.stopping) return endTurn();
+    // Free speech: keep listening through pauses until the user taps.
+    // (Not if it stopped at once: that means it cannot run here, and restarting would loop.)
+    if (t.mode === "free" && !t.recognitionError && Date.now() - t.lastStart > 1000) return startRecognition(t);
+    // Reading or chatting: the recogniser stops by itself after a silence.
+    if (t.text.trim() || !t.recorder) return endTurn();
+    micUi(true, "J'enregistre (pas de transcription)… touche pour arrêter");
   };
-  $("mic").addEventListener("click", () => {
-    if (listening) return recognition.stop();
-    speechSynthesis?.cancel();
-    try { recognition.start(); } catch { /* already starting */ }
-  });
 }
+
+async function endTurn() {
+  const t = turn;
+  if (!t) return;
+  turn = null;
+  micUi(false, "Touche pour parler");
+  $("interim").textContent = "";
+  let audio = null;
+  if (t.recorder) {
+    await new Promise((resolve) => { t.recorder.onstop = resolve; t.recorder.stop(); });
+    t.stream.getTracks().forEach((track) => track.stop());
+    if (t.chunks.length) audio = new Blob(t.chunks, { type: t.recorder.mimeType });
+  }
+  const text = t.text.trim();
+  if (!text && !audio) return micUi(false, "Je n'ai rien entendu, réessaie");
+  try {
+    await saveUtterance({
+      time: new Date(t.startedAt).toISOString(), durationMs: Date.now() - t.startedAt, mode: t.mode,
+      expected: t.expected, prompt: t.prompt, heard: text, confidence: t.confidence,
+      recognitionError: t.recognitionError, audio,
+    });
+    refreshDataCount();
+  } catch { /* storage full or unavailable: the live feedback still works */ }
+  if (t.mode === "chat") { if (text) sendChat(text, t.confidence ?? 1); }
+  else if (t.mode === "read" && text) gradeTraining(text);
+  else $("trainResult").innerHTML = text
+    ? `<p class="score">Enregistré.</p><p class="heard">La machine a entendu : « ${esc(text)} »</p>`
+    : `<p class="score">Enregistré, sans transcription.</p><p class="heard">Le son est gardé pour l'analyse.</p>`;
+}
+
+if (!recognition && !canRecord) {
+  $("unsupported").hidden = false;
+  $("mic").disabled = true;
+  $("micHint").textContent = "Micro indisponible dans ce navigateur";
+} else if (!recognition) {
+  $("unsupported").hidden = false;
+  $("unsupported").textContent = "Ce navigateur n'a pas de reconnaissance vocale : j'enregistre le son, mais sans coloration. Pour tout avoir, utilise Chrome.";
+}
+$("mic").addEventListener("click", () => {
+  if (!turn) return startTurn();
+  turn.stopping = true;
+  if (turn.recognising) recognition.stop(); else endTurn();
+});
+
+// ---------- Collected data ----------
+async function refreshDataCount() {
+  try { $("dataCount").textContent = `${await countUtterances()} prise(s) de parole enregistrée(s) sur cet appareil.`; } catch { $("dataCount").textContent = "Stockage indisponible dans ce navigateur."; }
+}
+$("record").checked = store.get("record", true);
+$("record").addEventListener("change", () => store.set("record", $("record").checked));
+$("export").addEventListener("click", async () => {
+  const blob = await exportZip();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `accent-coach-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+});
+$("clearData").addEventListener("click", async () => {
+  if ($("clearData").dataset.armed) { await clearUtterances(); delete $("clearData").dataset.armed; $("clearData").textContent = "Effacer les enregistrements"; refreshDataCount(); }
+  else { $("clearData").dataset.armed = "1"; $("clearData").textContent = "Touche encore pour confirmer"; }
+});
+refreshDataCount();
 
 showTarget();

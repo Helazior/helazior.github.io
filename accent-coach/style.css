@@ -49,3 +49,8 @@ footer { padding: 6px 14px calc(10px + env(safe-area-inset-bottom)); text-align:
 #mic.on { background: var(--bad); animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--bad) 25%, transparent); } }
 .interim { min-height: 1.4em; margin: 0 0 6px; color: var(--muted); font-style: italic; }
+h2 { font-size: 1rem; margin: 22px 0 4px; }
+.seg { display: flex; gap: 4px; margin-bottom: 10px; }
+.seg button { flex: 1; padding: 6px; font-size: .9rem; background: transparent; color: var(--muted); border-color: var(--muted); }
+.seg button.active { background: var(--card); color: var(--fg); border-color: transparent; font-weight: 600; }
+[hidden] { display: none !important; }

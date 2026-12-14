@@ -13,3 +13,15 @@ export const SENTENCES = [
   { text: "The girl works early on the first Thursday.", focus: "voyelle /ɜː/" },
   { text: "The bad cat sat on the black mat.", focus: "voyelle /æ/" },
 ];
+
+// Free-speech topics: people pronounce differently when they talk than when they read.
+export const PROMPTS = [
+  "What did you do last weekend?",
+  "Describe the place where you live.",
+  "What is your favourite sport, and why?",
+  "Tell me about your job or your studies.",
+  "What would you do with a free month and no money worries?",
+  "Describe a film or a series you watched recently.",
+  "What do you usually eat in a normal day?",
+  "Explain something you are good at, as if to a beginner.",
+];
