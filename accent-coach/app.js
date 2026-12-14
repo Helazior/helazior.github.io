@@ -1,6 +1,11 @@
 import { compareSentences } from "./diff.js";
-import { SENTENCES, PROMPTS } from "./sentences.js";
-import { saveUtterance, countUtterances, clearUtterances, exportZip } from "./data.js";
+import { SENTENCES, PROMPTS, slug } from "./sentences.js";
+import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUtterances, exportZip } from "./data.js";
+import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
+import { compareProsody } from "./engine/pitch.js";
+import { recurringPatterns } from "./engine/align.js";
+
+const APP_VERSION = "0.3.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -51,7 +56,16 @@ function noteWord(word, heard) {
   words[key] = entry;
   store.set("words", words);
 }
+async function renderPatterns() {
+  let items = [];
+  try { items = (await allUtterances()).map((u) => u.analysis?.words).filter(Boolean); } catch { /* no storage */ }
+  const patterns = recurringPatterns(items);
+  $("patterns").innerHTML = patterns.length
+    ? patterns.map((p) => `<li><span><b>${esc(p.label)}</b> : ${p.hits} fois sur ${p.chances}<br><small>${esc(p.tip)} Mots : ${esc(p.words.slice(0, 8).join(", "))}</small></span></li>`).join("")
+    : `<li>${items.length ? "Aucune erreur qui se répète pour l'instant." : "Active le détecteur dans l'onglet Entraînement et enregistre quelques phrases."}</li>`;
+}
 function renderWords() {
+  renderPatterns();
   const words = Object.entries(store.get("words", {})).sort((a, b) => b[1].count - a[1].count);
   $("wordList").innerHTML = words.length
     ? words.map(([w, e]) => `<li data-w="${esc(w)}"><span><b>${esc(w)}</b> ${e.heard.length ? `<small>entendu : ${esc(e.heard.join(", "))}</small>` : ""}</span><small>${e.count}×</small></li>`).join("")
@@ -73,11 +87,23 @@ function showTarget() {
   $("focus").textContent = freeMode ? "Parle librement en anglais, 20 à 30 secondes, comme dans une vraie conversation." : target.focus ? "On travaille : " + target.focus : "";
   $("target").textContent = freeMode ? PROMPTS[promptIndex] : target.text;
   $("trainResult").innerHTML = "";
+  $("deep").innerHTML = "";
 }
 $("modeRead").addEventListener("click", () => { freeMode = false; showTarget(); });
 $("modeFree").addEventListener("click", () => { freeMode = true; showTarget(); });
-$("listen").addEventListener("click", () => speak(target.text));
-$("slow").addEventListener("click", () => speak(target.text, 0.65));
+// Model voice: the generated British reference when the sentence has one, else the device voice.
+const player = new Audio();
+async function listen(rate) {
+  const url = `refs/${slug(target.text)}.mp3`;
+  try {
+    if (!(await fetch(url, { method: "HEAD" })).ok) throw 0;
+    speechSynthesis?.cancel();
+    player.src = url; player.playbackRate = rate; player.preservesPitch = true;
+    await player.play();
+  } catch { speak(target.text, rate === 1 ? 1 : 0.65); }
+}
+$("listen").addEventListener("click", () => listen(1));
+$("slow").addEventListener("click", () => listen(0.7));
 $("next").addEventListener("click", () => {
   if (freeMode) {
     promptIndex = (promptIndex + 1) % PROMPTS.length;
@@ -274,9 +300,10 @@ async function endTurn() {
   }
   const text = t.text.trim();
   if (!text && !audio) return micUi(false, "Je n'ai rien entendu, réessaie");
+  let id = null;
   try {
-    await saveUtterance({
-      time: new Date(t.startedAt).toISOString(), durationMs: Date.now() - t.startedAt, mode: t.mode,
+    id = await saveUtterance({
+      time: new Date(t.startedAt).toISOString(), durationMs: Date.now() - t.startedAt, mode: t.mode, app: APP_VERSION,
       expected: t.expected, prompt: t.prompt, heard: text, confidence: t.confidence,
       recognitionError: t.recognitionError, audio,
     });
@@ -287,7 +314,83 @@ async function endTurn() {
   else $("trainResult").innerHTML = text
     ? `<p class="score">Enregistré.</p><p class="heard">La machine a entendu : « ${esc(text)} »</p>`
     : `<p class="score">Enregistré, sans transcription.</p><p class="heard">Le son est gardé pour l'analyse.</p>`;
+  // Sound-by-sound analysis: on the expected sentence when reading, on what was understood otherwise.
+  const said = t.mode === "read" ? t.expected : text;
+  if (t.mode !== "chat" && audio && said) deepAnalyse(id, audio, said, t.mode === "read" ? t.expected : null);
 }
+
+// ---------- Detector (sounds and intonation) ----------
+const detectorWanted = () => store.get("detector", false);
+function detectorStatus(text) { $("detectorStatus").textContent = text; }
+async function enableDetector() {
+  store.set("detector", true);
+  $("enableDetector").hidden = true;
+  try { await loadDetector(detectorStatus); detectorStatus("Détecteur prêt."); }
+  catch (e) { store.set("detector", false); $("enableDetector").hidden = false; detectorStatus("Échec du chargement : " + (e?.message || e)); }
+}
+$("enableDetector").addEventListener("click", enableDetector);
+if (detectorWanted()) enableDetector();
+
+function contourSvg(user, ref) {
+  // both melodies on a common, normalised time axis
+  const path = (c, colour) => {
+    const pts = c.map((v, i) => (v === null ? null : [(i / Math.max(1, c.length - 1)) * 300, 45 - Math.max(-12, Math.min(12, v)) * 3.2]));
+    let d = "", pen = false;
+    for (const p of pts) { if (!p) { pen = false; continue; } d += (pen ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); pen = true; }
+    return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="2" stroke-linecap="round"/>`;
+  };
+  return `<svg viewBox="0 0 300 90" class="contour" role="img" aria-label="Mélodie de ta voix et de la voix modèle">${ref ? path(ref, "var(--muted)") : ""}${path(user, "var(--accent)")}</svg>` +
+    `<p class="legend"><span style="color:var(--accent)">━ toi</span>${ref ? ' <span style="color:var(--muted)">━ voix modèle</span>' : ""}</p>`;
+}
+
+async function deepAnalyse(id, audio, text, expected) {
+  const box = $("deep");
+  if (!detectorWanted()) { box.innerHTML = ""; return; }
+  box.innerHTML = `<p class="hint">Analyse des sons et de l'intonation…</p>`;
+  let result, ref = null;
+  try {
+    await loadDetector(detectorStatus);
+    result = await analyse(await decodeTo16k(audio), text);
+    if (expected) { try { const r = await fetch(`refs/${slug(expected)}.json`); if (r.ok) ref = await r.json(); } catch { /* no reference for this sentence */ } }
+  } catch (e) { result = { error: String(e?.message || e) }; }
+  if (result.error) { box.innerHTML = `<p class="hint">Analyse impossible : ${esc(result.error)}</p>`; if (id) updateUtterance(id, { analysis: result }); return; }
+  const cmp = ref ? compareProsody(result.prosody, ref.prosody) : null;
+  if (id) updateUtterance(id, { analysis: { ...result, comparison: cmp && { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: ref && { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
+
+  const flags = cmp ? cmp.words.map((w) => w.flag) : [];
+  let k = 0;
+  const line = result.words.map((w) => {
+    const pf = w.known ? flags[k++] : null;
+    const cls = w.issues.length ? "wrong" : pf ? "missing" : w.known ? "ok" : "";
+    return `<span class="w ${cls}">${esc(w.word)}</span>`;
+  }).join(" ");
+  const soundNotes = result.words.flatMap((w) => w.issues.map((i) => `<li><span><b>${esc(w.word)}</b> : ${esc(i.label)}.<br><small>${esc(i.tip)}</small></span><button data-say="${esc(w.word)}">🔊</button></li>`));
+  let kk = 0;
+  const melodyNotes = cmp ? result.words.filter((w) => w.known).map((w) => ({ w, f: flags[kk++] })).filter((x) => x.f).map((x) => `<li><span><b>${esc(x.w.word)}</b> : ${esc(x.f.text)}.</span></li>`) : [];
+  const p = result.prosody;
+  box.innerHTML =
+    `<h2>Sons</h2><p class="target small">${line}</p>` +
+    `<ul class="notes">${soundNotes.join("") || "<li>Aucune erreur typique détectée sur les sons testés (th, h, i court et long).</li>"}</ul>` +
+    `<h2>Intonation</h2>` + (p ? contourSvg(p.contour, ref?.prosody.contour) +
+      `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
+      `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`) +
+    `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +
+    `<input id="fbNote" placeholder="Remarque facultative (ex. : j'ai fait exprès de dire « zis »)" autocomplete="off">`;
+}
+$("deep").addEventListener("click", (e) => {
+  const say = e.target.closest("button[data-say]");
+  if (say) return speak(say.dataset.say, 0.8);
+  const b = e.target.closest("button[data-fb]");
+  if (!b) return;
+  const id = Number(b.parentElement.dataset.id);
+  if (id) updateUtterance(id, { feedback: b.dataset.fb, feedbackNote: $("fbNote")?.value.trim() || "" });
+  b.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("chosen", x === b));
+});
+$("deep").addEventListener("change", (e) => {
+  if (e.target.id !== "fbNote") return;
+  const id = Number($("deep").querySelector(".feedback")?.dataset.id);
+  if (id) updateUtterance(id, { feedbackNote: e.target.value.trim() });
+});
 
 if (!recognition && !canRecord) {
   $("unsupported").hidden = false;

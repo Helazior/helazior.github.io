@@ -14,7 +14,7 @@
   <nav>
     <button data-tab="train" class="active">Entraînement</button>
     <button data-tab="chat">Conversation</button>
-    <button data-tab="words">Mes mots</button>
+    <button data-tab="words">Bilan</button>
     <button data-tab="settings" aria-label="Réglages">⚙</button>
   </nav>
 </header>
@@ -32,6 +32,11 @@
       <button id="next">Phrase suivante</button>
     </div>
     <div id="trainResult" class="result"></div>
+    <div id="deep" class="result"></div>
+    <div class="detector">
+      <button id="enableDetector">Activer l'analyse des sons et de l'intonation (téléchargement de 95 Mo, une seule fois)</button>
+      <p class="hint" id="detectorStatus"></p>
+    </div>
     <details id="customBox">
       <summary>Travailler ma propre phrase</summary>
       <div class="row"><input id="custom" placeholder="Écris une phrase en anglais" autocomplete="off"><button id="useCustom">OK</button></div>
@@ -44,7 +49,11 @@
   </section>
 
   <section id="words" class="tab">
-    <p class="hint">Les mots que la machine n'a pas reconnus, du plus fréquent au moins fréquent. Touche un mot pour l'écouter.</p>
+    <h2>Mes erreurs qui se répètent</h2>
+    <p class="hint">Une alerte isolée peut être une fausse alerte. Une erreur détectée sur plusieurs mots est fiable : c'est celle-là qu'il faut travailler.</p>
+    <ul id="patterns" class="notes"></ul>
+    <h2>Mots mal compris par la dictée</h2>
+    <p class="hint">En mode Lecture, les mots de la phrase que la dictée vocale a transcrits autrement, du plus fréquent au moins fréquent. Touche un mot pour l'écouter.</p>
     <ul id="wordList"></ul>
     <button id="clearWords" class="quiet">Tout effacer</button>
   </section>

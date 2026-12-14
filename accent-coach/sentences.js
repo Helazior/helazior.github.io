@@ -25,3 +25,6 @@ export const PROMPTS = [
   "What do you usually eat in a normal day?",
   "Explain something you are good at, as if to a beginner.",
 ];
+
+// File name of a sentence's model-voice reference in refs/.
+export const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);

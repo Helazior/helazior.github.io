@@ -20,6 +20,15 @@ async function tx(mode, fn) {
   });
 }
 export const saveUtterance = (u) => tx("readwrite", (s) => s.add(u));
+export async function updateUtterance(id, patch) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(STORE, "readwrite"), store = t.objectStore(STORE);
+    const get = store.get(id);
+    get.onsuccess = () => { if (get.result) store.put({ ...get.result, ...patch }); };
+    t.oncomplete = resolve; t.onerror = () => reject(t.error);
+  });
+}
 export const allUtterances = () => tx("readonly", (s) => s.getAll());
 export const countUtterances = () => tx("readonly", (s) => s.count());
 export const clearUtterances = () => tx("readwrite", (s) => s.clear());

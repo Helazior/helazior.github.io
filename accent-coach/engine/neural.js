@@ -1,0 +1,79 @@
+// Browser side of the detector: loads the phoneme model once, then analyses recordings on the device.
+import { scoreUtterance } from "./align.js";
+import { prosody } from "./pitch.js";
+
+// onnxruntime-web 1.20.1, served with the app so that it does not depend on a CDN.
+const ORT_URL = new URL("../vendor/ort/", import.meta.url).href;
+export const MODEL = { base: new URL("../model/", import.meta.url).href, parts: ["phon.int8.onnx.part0", "phon.int8.onnx.part1"], version: "base-timit-int8-1" };
+
+let ready = null, ort = null, session = null, vocab = null, dict = null;
+
+async function cached(url, onProgress) {
+  const cache = "caches" in self ? await caches.open("accent-coach-model-" + MODEL.version) : null;
+  let res = cache && (await cache.match(url));
+  if (!res) {
+    res = await fetch(url);
+    if (!res.ok) throw new Error("Téléchargement impossible : " + url);
+    if (cache) { try { await cache.put(url, res.clone()); } catch { /* storage full: keep going without cache */ } }
+  }
+  const buf = await res.arrayBuffer();
+  onProgress?.(buf.byteLength);
+  return buf;
+}
+
+// onStatus(text) is called with human-readable progress.
+export function loadDetector(onStatus = () => {}) {
+  return (ready ||= (async () => {
+    onStatus("Chargement du moteur…");
+    ort = await import(ORT_URL + "ort.wasm.min.mjs");
+    ort.env.wasm.wasmPaths = ORT_URL;
+    ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+    let done = 0;
+    const bufs = [];
+    for (const part of MODEL.parts) bufs.push(await cached(MODEL.base + part, (n) => { done += n; onStatus(`Téléchargement du modèle… ${Math.round(done / 1e6)} Mo`); }));
+    const bytes = new Uint8Array(bufs.reduce((a, b) => a + b.byteLength, 0));
+    let o = 0;
+    for (const b of bufs) { bytes.set(new Uint8Array(b), o); o += b.byteLength; }
+    onStatus("Préparation du modèle…");
+    session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
+    vocab = await (await fetch(MODEL.base + "vocab.json")).json();
+    dict = await (await fetch(MODEL.base + "dict.json")).json();
+    onStatus("");
+  })().catch((e) => { ready = null; throw e; }));
+}
+
+// Any recording the browser can decode -> mono 16 kHz samples.
+export async function decodeTo16k(blob) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new Ctx();
+  const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+  ctx.close();
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000);
+  const src = off.createBufferSource();
+  src.buffer = decoded; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+
+export const tokenize = (text) => (text.toLowerCase().match(/[a-z']+/g) || []).map((w) => w.replace(/^'+|'+$/g, "")).filter(Boolean);
+
+// Returns { words: [...one per word of the text...], prosody, ms } or { error }.
+export async function analyse(pcm, text) {
+  await loadDetector();
+  const t0 = performance.now();
+  const all = tokenize(text);
+  const known = all.map((w) => (dict[w] ? { word: w, phones: dict[w].split(" ") } : null));
+  if (!known.some(Boolean)) return { error: "Aucun mot connu du dictionnaire." };
+  let mean = 0, sd = 0;
+  for (let i = 0; i < pcm.length; i++) mean += pcm[i];
+  mean /= pcm.length;
+  for (let i = 0; i < pcm.length; i++) sd += (pcm[i] - mean) ** 2;
+  sd = Math.sqrt(sd / pcm.length + 1e-7);
+  const input = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) input[i] = (pcm[i] - mean) / sd;
+  const out = (await session.run({ audio: new ort.Tensor("float32", input, [1, input.length]) })).logp;
+  const scored = scoreUtterance(out.data, out.dims[1], out.dims[2], vocab, known.filter(Boolean));
+  if (!scored) return { error: "Je n'ai pas réussi à caler la phrase sur le son (trop court, trop de bruit, ou autre phrase ?)." };
+  let k = 0;
+  const words = all.map((w, i) => (known[i] ? { ...scored[k++], known: true } : { word: w, known: false, phones: [], variants: [], issues: [] }));
+  return { words, prosody: prosody(pcm, scored), ms: Math.round(performance.now() - t0), model: MODEL.version };
+}
