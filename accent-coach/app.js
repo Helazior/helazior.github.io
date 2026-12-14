@@ -8,7 +8,7 @@ import { recurringPatterns } from "./engine/align.js";
 import { spell, stressCheck, phonetics } from "./engine/hear.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.6.0";
+const APP_VERSION = "0.6.1";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -548,10 +548,10 @@ async function deepAnalyse(id, audio, text, expected) {
     return `<span class="w ${cls}">${esc(w.word)}</span>`;
   }).join(" ");
   // Phonetics: expected on top, what was heard below, word by word.
-  const pho = known.map((w) => phonetics(w.grade.ops));
+  const pho = known.map((w) => phonetics(w.grade.ops, w.phones.map((p) => p.gop)));
   const phoTable = `<div class="pho">` + known.map((w, i) => `<span class="pw"><span class="po">${esc(w.word)}</span><span class="pe">${esc(pho[i].want)}</span><span class="ps">${pho[i].said.map((x) => `<i class="${x.k}">${esc(x.t)}</i>`).join("") || "–"}</span></span>`).join("") + `</div>` +
-    `<p class="legend">Ligne 1 : le mot. Ligne 2 : la phonétique attendue. Ligne 3 : ce que j'ai entendu (<i class="pk wrong">rouge</i> = autre son, <i class="pk close">orange</i> = son voisin, <i class="pk missing">barré</i> = manquant, <i class="pk extra">+</i> = en trop).</p>`;
-  const fixNotes = gone ? [] : known.flatMap((w, i) => pho[i].fixes.filter((f) => f.cost >= 0.8 || f.tip).map((f) =>
+    `<p class="legend">Ligne 1 : le mot. Ligne 2 : la phonétique attendue. Ligne 3 : ce que j'ai entendu (<i class="pk wrong">rouge</i> = autre son, <i class="pk close">orange</i> = son voisin, <i class="pk missing">barré</i> = manquant, gris = non prononcé mais admis, <i class="pk extra">+</i> = en trop).</p>`;
+  const fixNotes = gone ? [] : known.flatMap((w, i) => pho[i].fixes.map((f) =>
     `<li><span><b>${esc(w.word)}</b> : attendu /${esc(f.want)}/, ${f.got ? `entendu /${esc(f.got)}/` : "pas entendu"}.${f.tip ? `<br><small>${esc(f.tip[0].toUpperCase() + f.tip.slice(1))}.</small>` : ""}</span><button data-say="${esc(w.word)}">🔊</button></li>`));
   const say = (w) => `<button data-say="${esc(w.word)}">🔊</button>`;
   const soundNotes = gone ? [] : known.flatMap((w) => {
@@ -573,6 +573,7 @@ async function deepAnalyse(id, audio, text, expected) {
     (stress ? `<p class="rlabel">Toi (mesuré mot par mot)</p>` + rhythmLine(doneRhythm(known.map((w) => w.word), stress.prominence), stress.flags) : "") + LEGEND +
     (stress ? `<ul class="notes">${stressNotes.join("") || (stress.corr > 0.3 ? "<li>Tu appuies globalement sur les bons mots.</li>" : "<li>Tes mots forts et faibles ne se distinguent pas assez : exagère les gros, avale les gris.</li>")}</ul>` : "") +
     (gone ? "" : `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
+      `<p class="legend">Ce graphique montre la hauteur de ta voix (grave en bas, aigu en haut), pas sa force. Un écart sur un petit mot ne compte pas : regarde surtout si ta voix monte et descend aux mêmes endroits que le modèle sur les mots importants.</p>` +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
       `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`)) +
     `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +

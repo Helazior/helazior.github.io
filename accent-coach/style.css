@@ -91,3 +91,4 @@ h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left
 .ps i.wrong, .pk.wrong { color: var(--bad); font-weight: 700; }
 .ps i.missing, .pk.missing { color: var(--bad); text-decoration: line-through; opacity: .7; }
 .ps i.extra, .pk.extra { color: var(--warn); vertical-align: super; font-size: .8em; }
+.ps i.soft { color: var(--muted); }
