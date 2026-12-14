@@ -74,7 +74,7 @@ export function gradeWord(h, a) {
   else if (h.score < 0.5 && gop < -3) level = "orange";
   const vowelStart = VOWELS.has(fold(a.phones[0].phone)), hasH = a.phones.some((p) => p.phone === "HH");
   const addedH = vowelStart && !hasH && h.ops.some((o) => o.want === null && o.got === "HH");
-  return { level, hear: h.score, gop, missing: h.missing, heard: h.heard, addedH };
+  return { level, hear: h.score, gop, missing: h.missing, heard: h.heard, ops: h.ops, addedH };
 }
 
 // Overall verdict: was the expected sentence said at all?
@@ -101,4 +101,27 @@ export function stressCheck(words, levels, phoneCounts) {
     else if (lv[k] === 0 && prom[k] > 0.7) flags[i] = { kind: "strong", text: "petit mot trop appuyé, avale-le" };
   });
   return { corr, flags, prominence: words.map((_, i) => { const k = ok.indexOf(i); return k < 0 ? null : Math.round(prom[k] * 100) / 100; }) };
+}
+
+// International phonetic alphabet for the model's phone set (the dictionary is American English).
+const IPA = { AA: "ɑ", AE: "æ", AH: "ʌ", AO: "ɔ", AW: "aʊ", AY: "aɪ", B: "b", CH: "tʃ", D: "d", DH: "ð", EH: "ɛ", ER: "ɜr", EY: "eɪ", F: "f", G: "g", HH: "h", IH: "ɪ", IY: "iː", JH: "dʒ", K: "k", L: "l", M: "m", N: "n", NG: "ŋ", OW: "oʊ", OY: "ɔɪ", P: "p", R: "r", S: "s", SH: "ʃ", T: "t", TH: "θ", UH: "ʊ", UW: "uː", V: "v", W: "w", Y: "j", Z: "z", ZH: "ʒ" };
+export const ipa = (p) => IPA[p] || p.toLowerCase();
+
+// How to fix a sound, keyed by the expected phone (and optionally what was heard instead).
+const FIX = {
+  "TH>S": "langue entre les dents, souffle sans voix", "TH>F": "langue entre les dents, pas la lèvre", "TH>T": "laisse passer l'air, langue entre les dents", "TH>Z": "langue entre les dents, sans voix",
+  "DH>Z": "langue entre les dents, avec la voix", "DH>D": "langue entre les dents, laisse vibrer", "DH>V": "langue entre les dents, pas la lèvre",
+  "HH>": "souffle le h, comme de la buée sur une vitre", "IH>IY": "i bref et relâché, entre « i » et « é »", "IY>IH": "i long, lèvres étirées",
+  "AE>AH": "ouvre grand, entre « a » et « è »", "AE>EH": "plus ouvert, mâchoire basse", "AH>AA": "voyelle brève et centrale, bouche à peine ouverte", "AH>OW": "pas de « o », voyelle brève et neutre",
+  "ER>": "garde le son « eur » long", "NG>N": "fond de la langue contre le palais, pas de « n » ni de « g »", "R>W": "langue reculée sans toucher, lèvres peu arrondies", "R>": "fais entendre le r anglais, langue reculée",
+  "UH>UW": "ou bref et relâché", "UW>UH": "ou long, lèvres bien arrondies", "W>V": "lèvres arrondies, sans les dents", "V>W": "dents du haut sur la lèvre du bas", "S>Z": "sans la voix", "Z>S": "avec la voix, fais vibrer",
+};
+const fixFor = (want, got) => FIX[want + ">" + (got || "")] || (got ? FIX[want + ">"] : null) || null;
+
+// Per word: expected IPA, heard IPA with each sound marked (ok / close / wrong / missing / extra), and corrections.
+export function phonetics(ops) {
+  const want = ops.filter((o) => o.want).map((o) => ipa(o.want)).join("");
+  const said = ops.map((o) => (o.want === null ? { t: ipa(o.got), k: "extra" } : o.got === null ? { t: ipa(o.want), k: "missing" } : { t: ipa(o.got), k: o.cost === 0 ? "ok" : o.cost <= 0.5 ? "close" : "wrong" }));
+  const fixes = ops.filter((o) => o.want && o.cost > 0).map((o) => ({ want: ipa(o.want), got: o.got ? ipa(o.got) : null, tip: fixFor(o.want, o.got), cost: o.cost }));
+  return { want, said, fixes };
 }

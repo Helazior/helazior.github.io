@@ -4,10 +4,10 @@ import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUt
 import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
-import { spell, stressCheck } from "./engine/hear.js";
+import { spell, stressCheck, phonetics } from "./engine/hear.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.5.1";
+const APP_VERSION = "0.5.2";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -524,6 +524,12 @@ async function deepAnalyse(id, audio, text, expected) {
     const cls = w.grade.level === "red" ? "wrong" : w.grade.level === "orange" || w.issues.length || w.grade.addedH ? "missing" : "ok";
     return `<span class="w ${cls}">${esc(w.word)}</span>`;
   }).join(" ");
+  // Phonetics: expected on top, what was heard below, word by word.
+  const pho = known.map((w) => phonetics(w.grade.ops));
+  const phoTable = `<div class="pho">` + known.map((w, i) => `<span class="pw"><span class="po">${esc(w.word)}</span><span class="pe">${esc(pho[i].want)}</span><span class="ps">${pho[i].said.map((x) => `<i class="${x.k}">${esc(x.t)}</i>`).join("") || "–"}</span></span>`).join("") + `</div>` +
+    `<p class="legend">Ligne 1 : le mot. Ligne 2 : la phonétique attendue. Ligne 3 : ce que j'ai entendu (<i class="pk wrong">rouge</i> = autre son, <i class="pk close">orange</i> = son voisin, <i class="pk missing">barré</i> = manquant, <i class="pk extra">+</i> = en trop).</p>`;
+  const fixNotes = gone ? [] : known.flatMap((w, i) => pho[i].fixes.filter((f) => f.cost >= 0.8 || f.tip).map((f) =>
+    `<li><span><b>${esc(w.word)}</b> : attendu /${esc(f.want)}/, ${f.got ? `entendu /${esc(f.got)}/` : "pas entendu"}.${f.tip ? `<br><small>${esc(f.tip[0].toUpperCase() + f.tip.slice(1))}.</small>` : ""}</span><button data-say="${esc(w.word)}">🔊</button></li>`));
   const say = (w) => `<button data-say="${esc(w.word)}">🔊</button>`;
   const soundNotes = gone ? [] : known.flatMap((w) => {
     const out = [], g = w.grade;
@@ -537,7 +543,8 @@ async function deepAnalyse(id, audio, text, expected) {
   const p = result.prosody;
   box.innerHTML =
     `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` +
-    (gone ? "" : `<ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les sons.</li>"}</ul>` +
+    (gone ? "" : `<h2>Phonétique</h2>` + phoTable + `<ul class="notes">${fixNotes.join("") || "<li>Aucun son à corriger repéré.</li>"}</ul>` +
+      `<h2>Mots à revoir</h2><ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les mots.</li>"}</ul>` +
       `<p class="legend">Rouge : mot que je n'ai pas reconnu. Orange : mot douteux ou erreur typique. Sur une voix correcte, environ un mot sur dix est signalé à tort.</p>`) +
     `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(currentRhythm(expected || text)) +
     (stress ? `<p class="rlabel">Toi (mesuré mot par mot)</p>` + rhythmLine(doneRhythm(known.map((w) => w.word), stress.prominence), stress.flags) : "") + LEGEND +

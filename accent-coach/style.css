@@ -80,3 +80,14 @@ h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left
 
 .rlabel { font-size: .8rem; color: var(--muted); margin: 10px 0 0; text-transform: uppercase; letter-spacing: .04em; }
 .rhythm .rw.off { text-decoration: underline wavy var(--warn); text-underline-offset: 6px; }
+
+.pho { display: flex; flex-wrap: wrap; gap: 10px 14px; background: var(--card); border-radius: 10px; padding: 10px; }
+.pw { display: flex; flex-direction: column; align-items: flex-start; }
+.po { font-size: .8rem; color: var(--muted); }
+.pe, .ps { font-family: "Charis SIL", "Doulos SIL", "Noto Sans", system-ui, sans-serif; font-size: 1.15rem; letter-spacing: .03em; }
+.ps i, .pk { font-style: normal; }
+.ps i.ok { color: var(--ok); }
+.ps i.close, .pk.close { color: var(--warn); }
+.ps i.wrong, .pk.wrong { color: var(--bad); font-weight: 700; }
+.ps i.missing, .pk.missing { color: var(--bad); text-decoration: line-through; opacity: .7; }
+.ps i.extra, .pk.extra { color: var(--warn); vertical-align: super; font-size: .8em; }
