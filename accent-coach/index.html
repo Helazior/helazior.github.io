@@ -19,7 +19,7 @@
   </nav>
 </header>
 
-<p id="unsupported" class="notice" hidden>Ce navigateur ne propose pas la reconnaissance vocale. Utilise Chrome (Android ou ordinateur) ou Safari récent. Tu peux quand même écrire dans l'onglet Conversation.</p>
+<p id="unsupported" class="notice" hidden>Ce navigateur ne donne pas accès au micro. Essaie Chrome, Brave, Firefox ou Safari à jour, et vérifie que la page est bien en https.</p>
 
 <main>
   <section id="train" class="tab active">
@@ -72,7 +72,7 @@
       <textarea id="profile" rows="3" placeholder="Ex. : francophone, niveau B2-C1, je veux travailler mon intonation."></textarea></label>
     <label class="check"><input id="speakReplies" type="checkbox" checked> Lire les réponses à voix haute</label>
     <h2>Mes données</h2>
-    <label class="check"><input id="record" type="checkbox" checked> Enregistrer le son de mes prises de parole</label>
+    <label class="check"><input id="record" type="checkbox" checked hidden><span hidden>Enregistrer</span></label>
     <p class="hint" id="dataCount"></p>
     <p class="hint">Tout reste sur cet appareil. L'export crée un fichier zip (sons, phrases attendues, transcriptions) que tu peux envoyer pour analyse.</p>
     <div class="row"><button id="export">Exporter mes données</button><button id="clearData" class="quiet" style="margin-top:0">Effacer les enregistrements</button></div>
@@ -81,6 +81,7 @@
 
 <footer id="micBar">
   <p id="interim" class="interim"></p>
+  <div id="meter" class="meter" hidden><div id="meterBar"></div></div>
   <button id="mic" aria-label="Parler">🎤</button>
   <p id="micHint" class="hint">Touche pour parler</p>
 </footer>

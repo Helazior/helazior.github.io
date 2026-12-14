@@ -5,7 +5,7 @@ import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
 
-const APP_VERSION = "0.3.0";
+const APP_VERSION = "0.3.1";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -219,38 +219,73 @@ $("typeForm").addEventListener("submit", (e) => {
   if (text) { $("typed").value = ""; sendChat(text); }
 });
 
-// ---------- Microphone: speech recognition + audio recording ----------
+// ---------- Microphone: audio recording, plus browser dictation where the two can coexist ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canRecord = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+// On phones only one of the two can hold the microphone, and some browsers (Brave, Firefox) expose
+// dictation without providing it. The recording is what the detector needs, so it always wins there.
+const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const dictationAllowed = () => !!SR && (!canRecord || (!isMobile && store.get("dictation", true)));
 const recognition = SR ? new SR() : null;
+const MAX_SECONDS = { read: 30, free: 90, chat: 60 };
 let turn = null; // the utterance in progress
 
 function micUi(on, hint) {
   $("mic").classList.toggle("on", on);
-  if (hint) $("micHint").textContent = hint;
+  if (hint !== undefined) $("micHint").textContent = hint;
+  if (!on) { $("meter").hidden = true; }
 }
 
 async function startTurn() {
   const mode = currentTab === "chat" ? "chat" : freeMode ? "free" : "read";
-  turn = {
+  const t = (turn = {
     mode, expected: mode === "read" ? target.text : null, prompt: mode === "free" ? PROMPTS[promptIndex] : null,
     startedAt: Date.now(), text: "", confidence: null, recognitionError: null,
-    recorder: null, stream: null, chunks: [], recognising: false, stopping: false,
-  };
-  const t = turn;
-  speechSynthesis?.cancel();
-  if (canRecord && store.get("record", true)) {
+    recorder: null, stream: null, chunks: [], recognising: false, ended: false, timer: null, audioCtx: null,
+  });
+  speechSynthesis?.cancel(); player.pause();
+  micUi(true, "Ouverture du micro…");
+  if (canRecord) {
     try {
       // Raw microphone signal: the phone's noise/echo processing would distort what we want to measure.
       t.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      if (turn !== t) { t.stream.getTracks().forEach((x) => x.stop()); return; }   // cancelled while the permission prompt was open
       t.recorder = new MediaRecorder(t.stream);
       t.recorder.ondataavailable = (e) => e.data.size && t.chunks.push(e.data);
       t.recorder.start();
+      startMeter(t);
     } catch { t.recorder = null; }
   }
-  if (recognition) startRecognition(t);
+  if (dictationAllowed()) startRecognition(t);
   if (!t.recorder && !t.recognising) { turn = null; return micUi(false, "Autorise le micro pour ce site dans le navigateur"); }
-  micUi(true, "Je t'écoute… touche pour arrêter");
+  t.startedAt = Date.now();
+  t.timer = setInterval(() => {
+    const s = Math.floor((Date.now() - t.startedAt) / 1000);
+    $("micHint").textContent = `J'enregistre ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} · touche pour arrêter`;
+    if (s >= MAX_SECONDS[t.mode]) stopTurn();
+  }, 250);
+}
+
+// Live level, so that it is obvious the microphone hears something.
+function startMeter(t) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    t.audioCtx = new Ctx();
+    const analyser = t.audioCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    t.audioCtx.createMediaStreamSource(t.stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    $("meter").hidden = false;
+    const draw = () => {
+      if (turn !== t) return;
+      analyser.getFloatTimeDomainData(buf);
+      let peak = 0;
+      for (const v of buf) peak = Math.max(peak, Math.abs(v));
+      $("meterBar").style.width = Math.min(100, Math.round(Math.sqrt(peak) * 110)) + "%";
+      requestAnimationFrame(draw);
+    };
+    draw();
+  } catch { /* the meter is a comfort, not a requirement */ }
 }
 
 function startRecognition(t) {
@@ -276,28 +311,39 @@ if (recognition) {
     const t = turn;
     if (!t) return;
     t.recognising = false;
-    if (t.stopping) return endTurn();
     // Free speech: keep listening through pauses until the user taps.
     // (Not if it stopped at once: that means it cannot run here, and restarting would loop.)
     if (t.mode === "free" && !t.recognitionError && Date.now() - t.lastStart > 1000) return startRecognition(t);
-    // Reading or chatting: the recogniser stops by itself after a silence.
-    if (t.text.trim() || !t.recorder) return endTurn();
-    micUi(true, "J'enregistre (pas de transcription)… touche pour arrêter");
+    // Dictation alone (no recorder): its end is the end of the turn. With a recorder, the user decides.
+    if (!t.recorder || (t.text.trim() && t.mode !== "free")) endTurn();
   };
+}
+
+// The user (or the time limit) ends the turn. Never wait on dictation: on some browsers it never answers.
+function stopTurn() {
+  const t = turn;
+  if (!t) return;
+  if (t.recognising) { try { recognition.stop(); } catch { /* not running */ } }
+  // Give dictation a moment to deliver its last words, then finish whatever it does.
+  setTimeout(() => { if (turn === t) endTurn(); }, t.recognising ? 700 : 0);
 }
 
 async function endTurn() {
   const t = turn;
-  if (!t) return;
+  if (!t || t.ended) return;
+  t.ended = true;
   turn = null;
+  clearInterval(t.timer);
+  if (t.recognising) { try { recognition.abort(); } catch { /* not running */ } }
   micUi(false, "Touche pour parler");
   $("interim").textContent = "";
   let audio = null;
   if (t.recorder) {
-    await new Promise((resolve) => { t.recorder.onstop = resolve; t.recorder.stop(); });
+    if (t.recorder.state !== "inactive") await new Promise((resolve) => { t.recorder.onstop = resolve; t.recorder.stop(); });
     t.stream.getTracks().forEach((track) => track.stop());
     if (t.chunks.length) audio = new Blob(t.chunks, { type: t.recorder.mimeType });
   }
+  t.audioCtx?.close();
   const text = t.text.trim();
   if (!text && !audio) return micUi(false, "Je n'ai rien entendu, réessaie");
   let id = null;
@@ -309,15 +355,58 @@ async function endTurn() {
     });
     refreshDataCount();
   } catch { /* storage full or unavailable: the live feedback still works */ }
-  if (t.mode === "chat") { if (text) sendChat(text, t.confidence ?? 1); }
-  else if (t.mode === "read" && text) gradeTraining(text);
-  else $("trainResult").innerHTML = text
-    ? `<p class="score">Enregistré.</p><p class="heard">La machine a entendu : « ${esc(text)} »</p>`
-    : `<p class="score">Enregistré, sans transcription.</p><p class="heard">Le son est gardé pour l'analyse.</p>`;
+  if (t.mode === "chat") {
+    if (text) sendChat(text, t.confidence ?? 1);
+    else addMessage("", "Enregistré, mais ce navigateur ne transcrit pas la voix ici. Écris ton message ci-dessous.");
+    return;
+  }
+  $("deep").innerHTML = "";
+  if (t.mode === "read" && text) gradeTraining(text);
+  else $("trainResult").innerHTML = `<p class="score">Enregistré (${Math.round((Date.now() - t.startedAt) / 1000)} s).</p>` + (text ? `<p class="heard">La dictée a entendu : « ${esc(text)} »</p>` : "");
   // Sound-by-sound analysis: on the expected sentence when reading, on what was understood otherwise.
   const said = t.mode === "read" ? t.expected : text;
-  if (t.mode !== "chat" && audio && said) deepAnalyse(id, audio, said, t.mode === "read" ? t.expected : null);
+  if (audio && said) deepAnalyse(id, audio, said, t.mode === "read" ? t.expected : null);
+  else if (audio && t.mode === "free") askWhatWasSaid(id, audio);
 }
+
+// Free speech without dictation: the learner types what they said, and we analyse the recording on it.
+function askWhatWasSaid(id, audio) {
+  $("deep").innerHTML = `<p class="hint">Pour analyser les sons, écris ce que tu viens de dire (même approximativement) :</p>
+    <div class="row"><input id="saidText" placeholder="What I just said…" autocomplete="off"><button id="saidOk">Analyser</button></div>`;
+  $("saidOk").addEventListener("click", () => {
+    const said = $("saidText").value.trim();
+    if (!said) return;
+    if (id) updateUtterance(id, { typed: said });
+    deepAnalyse(id, audio, said, null);
+  });
+}
+
+if (!recognition && !canRecord) {
+  $("unsupported").hidden = false;
+  $("mic").disabled = true;
+  $("micHint").textContent = "Micro indisponible dans ce navigateur";
+}
+$("mic").addEventListener("click", () => (turn ? stopTurn() : startTurn()));
+
+// ---------- Collected data ----------
+async function refreshDataCount() {
+  try { $("dataCount").textContent = `${await countUtterances()} prise(s) de parole enregistrée(s) sur cet appareil.`; } catch { $("dataCount").textContent = "Stockage indisponible dans ce navigateur."; }
+}
+$("record").checked = store.get("record", true);
+$("record").addEventListener("change", () => store.set("record", $("record").checked));
+$("export").addEventListener("click", async () => {
+  const blob = await exportZip();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `accent-coach-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+});
+$("clearData").addEventListener("click", async () => {
+  if ($("clearData").dataset.armed) { await clearUtterances(); delete $("clearData").dataset.armed; $("clearData").textContent = "Effacer les enregistrements"; refreshDataCount(); }
+  else { $("clearData").dataset.armed = "1"; $("clearData").textContent = "Touche encore pour confirmer"; }
+});
+refreshDataCount();
 
 // ---------- Detector (sounds and intonation) ----------
 const detectorWanted = () => store.get("detector", false);
@@ -391,39 +480,5 @@ $("deep").addEventListener("change", (e) => {
   const id = Number($("deep").querySelector(".feedback")?.dataset.id);
   if (id) updateUtterance(id, { feedbackNote: e.target.value.trim() });
 });
-
-if (!recognition && !canRecord) {
-  $("unsupported").hidden = false;
-  $("mic").disabled = true;
-  $("micHint").textContent = "Micro indisponible dans ce navigateur";
-} else if (!recognition) {
-  $("unsupported").hidden = false;
-  $("unsupported").textContent = "Ce navigateur n'a pas de reconnaissance vocale : j'enregistre le son, mais sans coloration. Pour tout avoir, utilise Chrome.";
-}
-$("mic").addEventListener("click", () => {
-  if (!turn) return startTurn();
-  turn.stopping = true;
-  if (turn.recognising) recognition.stop(); else endTurn();
-});
-
-// ---------- Collected data ----------
-async function refreshDataCount() {
-  try { $("dataCount").textContent = `${await countUtterances()} prise(s) de parole enregistrée(s) sur cet appareil.`; } catch { $("dataCount").textContent = "Stockage indisponible dans ce navigateur."; }
-}
-$("record").checked = store.get("record", true);
-$("record").addEventListener("change", () => store.set("record", $("record").checked));
-$("export").addEventListener("click", async () => {
-  const blob = await exportZip();
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `accent-coach-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.zip`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-});
-$("clearData").addEventListener("click", async () => {
-  if ($("clearData").dataset.armed) { await clearUtterances(); delete $("clearData").dataset.armed; $("clearData").textContent = "Effacer les enregistrements"; refreshDataCount(); }
-  else { $("clearData").dataset.armed = "1"; $("clearData").textContent = "Touche encore pour confirmer"; }
-});
-refreshDataCount();
 
 showTarget();

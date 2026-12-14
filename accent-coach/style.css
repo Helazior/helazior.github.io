@@ -60,3 +60,5 @@ h2 { font-size: 1rem; margin: 22px 0 4px; }
 .legend { font-size: .85rem; margin: 4px 0; }
 .feedback { align-items: center; } .feedback button { padding: 6px 12px; } .feedback button.chosen { background: var(--accent); color: #fff; }
 .detector { margin-top: 16px; } .detector button { width: 100%; border: 1px dashed var(--muted); }
+.meter { height: 6px; max-width: 220px; margin: 0 auto 8px; background: var(--card); border-radius: 3px; overflow: hidden; }
+#meterBar { height: 100%; width: 0; background: var(--ok); transition: width 60ms linear; }
