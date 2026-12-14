@@ -1,11 +1,14 @@
 // Browser side of the detector: loads the phoneme model once, then analyses recordings on the device.
 import { scoreUtterance } from "./align.js";
 import { prosody } from "./pitch.js";
+import { decode, matchWords, gradeWord, verdict } from "./hear.js";
 
 // onnxruntime-web 1.20.1, served with the app so that it does not depend on a CDN.
 const ORT_URL = new URL("../vendor/ort/", import.meta.url).href;
 export const MODEL = { base: new URL("../model/", import.meta.url).href, parts: ["phon.int8.onnx.part0", "phon.int8.onnx.part1"], version: "base-timit-int8-1" };
+export const ENGINE = "hear-2";
 
+let names = null;
 let ready = null, ort = null, session = null, vocab = null, dict = null;
 
 async function cached(url, onProgress) {
@@ -71,9 +74,17 @@ export async function analyse(pcm, text) {
   const input = new Float32Array(pcm.length);
   for (let i = 0; i < pcm.length; i++) input[i] = (pcm[i] - mean) / sd;
   const out = (await session.run({ audio: new ort.Tensor("float32", input, [1, input.length]) })).logp;
-  const scored = scoreUtterance(out.data, out.dims[1], out.dims[2], vocab, known.filter(Boolean));
-  if (!scored) return { error: "Je n'ai pas réussi à caler la phrase sur le son (trop court, trop de bruit, ou autre phrase ?)." };
+  const T = out.dims[1], V = out.dims[2], wp = known.filter(Boolean);
+  names ||= Object.entries(vocab).reduce((a, [k, v]) => { a[v] = k; return a; }, []);
+  // 1) what was actually heard, compared with the expected phones
+  const heardPhones = decode(out.data, T, V, names);
+  const m = matchWords(heardPhones, wp);
+  const overall = { verdict: sd < 0.003 ? "silence" : verdict(m.match, m.heardCount, m.wantCount), match: m.match, heard: heardPhones.map((h) => h.phone).join(" ") };
+  // 2) how well the expected phones fit the audio
+  const scored = scoreUtterance(out.data, T, V, vocab, wp);
+  if (!scored) return { error: "Je n'ai pas réussi à caler la phrase sur le son (trop court, trop de bruit, ou autre phrase ?).", overall };
+  scored.forEach((w, i) => { w.grade = gradeWord(m.words[i], w); });
   let k = 0;
   const words = all.map((w, i) => (known[i] ? { ...scored[k++], known: true } : { word: w, known: false, phones: [], variants: [], issues: [] }));
-  return { words, prosody: prosody(pcm, scored), ms: Math.round(performance.now() - t0), model: MODEL.version };
+  return { words, overall, prosody: prosody(pcm, scored), ms: Math.round(performance.now() - t0), model: MODEL.version, engine: ENGINE };
 }

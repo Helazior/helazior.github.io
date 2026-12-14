@@ -4,9 +4,10 @@ import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUt
 import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
+import { spell, stressCheck } from "./engine/hear.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.4.0";
+const APP_VERSION = "0.5.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -494,28 +495,51 @@ async function deepAnalyse(id, audio, text, expected) {
     result = await analyse(await decodeTo16k(audio), text);
     if (expected) { try { const r = await fetch(`refs/${slug(expected)}.json`); if (r.ok) ref = await r.json(); } catch { /* no reference for this sentence */ } }
   } catch (e) { result = { error: String(e?.message || e) }; }
-  if (result.error) { box.innerHTML = `<p class="hint">Analyse impossible : ${esc(result.error)}</p>`; if (id) updateUtterance(id, { analysis: result }); return; }
+  if (result.error) { box.innerHTML = result.overall?.verdict === "silence" ? `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>` : `<p class="hint">Analyse impossible : ${esc(result.error)}</p>`; if (id) updateUtterance(id, { analysis: result }); return; }
   const cmp = ref ? compareProsody(result.prosody, ref.prosody) : null;
   if (id) updateUtterance(id, { analysis: { ...result, comparison: cmp && { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: ref && { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
 
-  const flags = cmp ? cmp.words.map((w) => w.flag) : [];
+  const o = result.overall, pct = Math.round(o.match * 100);
+  const gone = o.verdict === "silence" || o.verdict === "wrong";
+  const banner = {
+    silence: `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>`,
+    wrong: `<p class="verdict bad">Ça ne ressemble pas à la phrase attendue (ressemblance ${pct} %). Je ne note pas le détail.</p>`,
+    rough: `<p class="verdict warn">Phrase à peine reconnaissable (ressemblance ${pct} %). Plusieurs mots manquent ou sont déformés.</p>`,
+    ok: `<p class="verdict good">Phrase reconnue, ressemblance ${pct} % avec la prononciation attendue.</p>`,
+  }[o.verdict];
+  const known = result.words.filter((w) => w.known);
+  const flags = cmp && !gone ? cmp.words.map((w) => w.flag) : [];
+  const levels = currentRhythm(expected || text).split(" ").map((word) => Math.max(...word.split("·").map((syl) => Number(syl.split(":")[1]) || 0)));
+  const stress = !gone && result.prosody && levels.length === result.words.length
+    ? stressCheck(result.prosody.words, result.words.map((w, i) => (w.known ? levels[i] : null)).filter((x) => x !== null), known.map((w) => w.phones.length)) : null;
+  if (id) updateUtterance(id, { stress: stress && { corr: stress.corr, flags: stress.flags, prominence: stress.prominence } });
   let k = 0;
   const line = result.words.map((w) => {
-    const pf = w.known ? flags[k++] : null;
-    const cls = w.issues.length ? "wrong" : pf ? "missing" : w.known ? "ok" : "";
+    if (!w.known) return `<span class="w">${esc(w.word)}</span>`;
+    const pf = flags[k] || stress?.flags[k]; k++;
+    const cls = w.grade.level === "red" ? "wrong" : w.grade.level === "orange" || w.issues.length || w.grade.addedH ? "missing" : pf ? "stressy" : "ok";
     return `<span class="w ${cls}">${esc(w.word)}</span>`;
   }).join(" ");
-  const soundNotes = result.words.flatMap((w) => w.issues.map((i) => `<li><span><b>${esc(w.word)}</b> : ${esc(i.label)}.<br><small>${esc(i.tip)}</small></span><button data-say="${esc(w.word)}">🔊</button></li>`));
-  let kk = 0;
-  const melodyNotes = cmp ? result.words.filter((w) => w.known).map((w) => ({ w, f: flags[kk++] })).filter((x) => x.f).map((x) => `<li><span><b>${esc(x.w.word)}</b> : ${esc(x.f.text)}.</span></li>`) : [];
+  const say = (w) => `<button data-say="${esc(w.word)}">🔊</button>`;
+  const soundNotes = gone ? [] : known.flatMap((w) => {
+    const out = [], g = w.grade;
+    if (g.level !== "ok") out.push(`<li><span><b>${esc(w.word)}</b> : ${g.missing || !g.heard.length ? "je ne l'ai pas entendu" : `j'ai entendu « ${esc(spell(g.heard))} »`}.<br><small>Attendu : ${esc(spell(w.phones.map((p) => p.phone)))}</small></span>${say(w)}</li>`);
+    if (g.addedH) out.push(`<li><span><b>${esc(w.word)}</b> : un « h » en trop devant la voyelle.<br><small>Attaque directement la voyelle, sans souffle.</small></span>${say(w)}</li>`);
+    for (const i of w.issues) out.push(`<li><span><b>${esc(w.word)}</b> : ${esc(i.label)}.<br><small>${esc(i.tip)}</small></span>${say(w)}</li>`);
+    return out;
+  });
+  const wordNotes = (fl) => known.map((w, i) => ({ w, f: fl[i] })).filter((x) => x.f).map((x) => `<li><span><b>${esc(x.w.word)}</b> : ${esc(x.f.text)}.</span></li>`);
+  const melodyNotes = wordNotes(flags), stressNotes = stress ? wordNotes(stress.flags) : [];
   const p = result.prosody;
   box.innerHTML =
-    `<h2>Sons</h2><p class="target small">${line}</p>` +
-    `<ul class="notes">${soundNotes.join("") || "<li>Aucune erreur typique détectée sur les sons testés (th, h, i court et long).</li>"}</ul>` +
+    `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` +
+    (gone ? "" : `<ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les sons.</li>"}</ul>` +
+      `<p class="legend">Rouge : mot que je n'ai pas reconnu. Orange : mot douteux ou erreur typique. Sur une voix correcte, environ un mot sur dix est signalé à tort.</p>`) +
     `<h2>Rythme : la solution</h2>` + rhythmHtml(currentRhythm(expected || text)) +
-    `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
+    (stress ? `<ul class="notes">${stressNotes.join("") || (stress.corr > 0.3 ? "<li>Tu appuies globalement sur les bons mots.</li>" : "<li>Tes mots forts et faibles ne se distinguent pas assez : exagère les gros, avale les gris.</li>")}</ul>` : "") +
+    (gone ? "" : `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
-      `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`) +
+      `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`)) +
     `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +
     `<input id="fbNote" placeholder="Remarque facultative (ex. : j'ai fait exprès de dire « zis »)" autocomplete="off">`;
 }
