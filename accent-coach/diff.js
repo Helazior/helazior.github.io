@@ -4,10 +4,23 @@ export function tokenize(text) {
   return (text.toLowerCase().match(/[a-z0-9']+/g) || []).map((w) => w.replace(/^'+|'+$/g, "")).filter(Boolean);
 }
 
+const ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const TENS = "  twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+function spell(n) {
+  if (n < 20) return ONES[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? " " + ONES[n % 10] : "");
+  if (n < 1000) return ONES[Math.floor(n / 100)] + " hundred" + (n % 100 ? " " + spell(n % 100) : "");
+  if (n < 1e6) return spell(Math.floor(n / 1000)) + " thousand" + (n % 1000 ? " " + spell(n % 1000) : "");
+  return String(n);
+}
+// Recognisers write numbers in digits ("2, 5, 9"): spell them out so that they match the written sentence.
+export const spellNumbers = (text) => text.replace(/(\d),(?=\d{3}\b)/g, "$1").replace(/\d+/g, (d) => (d.length > 1 && d[0] === "0" ? d.split("").map((x) => ONES[+x]).join(" ") : spell(+d)));
+
 // Word-level alignment (edit distance). Returns one entry per expected word:
 // { word, status: "ok" | "wrong" | "missing", heard }
 // plus `extra`: words heard that match nothing.
 export function compareSentences(expectedText, heardText) {
+  expectedText = spellNumbers(expectedText); heardText = spellNumbers(heardText);
   const display = expectedText.match(/[A-Za-z0-9']+/g) || [];
   const exp = tokenize(expectedText);
   const got = tokenize(heardText);

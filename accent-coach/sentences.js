@@ -10,7 +10,7 @@ export const SENTENCES = [
   { text: "The ship is cheap, but the sheep are on the beach.",
     rhythm: "The:0 ship:2 is:0 cheap:3 but:0 the:0 sheep:2 are:0 on:0 the:0 beach:3", focus: "i court / i long" },
   { text: "It's a comfortable hotel with interesting vegetables.",
-    rhythm: "It's:0 a:0 com:2·for:0·ta:0·ble:1 ho:1·tel:2 with:0 in:2·te:0·res:1·ting:1 veg:3·e:0·ta:0·bles:1", focus: "accent tonique" },
+    rhythm: "It's:0 a:0 com:2·for:0·ta:0·ble:0 ho:1·tel:2 with:0 inte:2·res:0·ting:0 vege:3·ta:0·bles:0", focus: "accent tonique" },
   { text: "The photographer took a photograph of the development.",
     rhythm: "The:0 pho:1·tog:2·ra:1·pher:1 took:2 a:0 pho:2·to:1·graph:1 of:0 the:0 de:1·vel:3·op:1·ment:1", focus: "accent tonique qui se déplace" },
   { text: "I don't know why the boat was so slow.",
@@ -59,6 +59,8 @@ function syllables(word, count) {
 let STRESS = null;   // word -> one digit per syllable (1 main stress, 2 secondary, 0 none), loaded on demand
 export async function loadStress(url) { try { STRESS ||= await (await fetch(url)).json(); } catch { /* word-level rhythm only */ } }
 export function setStress(table) { STRESS = table; }
+export const stressPattern = (word) => STRESS?.[word.toLowerCase()] || null;
+export const isFunctionWord = (word) => FUNCTION_WORDS.has(word.toLowerCase());
 
 // Automatic rhythm for any sentence: content words strong, the last one strongest, small grammar words
 // swallowed; inside long words the stressed syllable comes from the pronunciation dictionary.
@@ -70,6 +72,6 @@ export function guessRhythm(text) {
     const fn = FUNCTION_WORDS.has(w.toLowerCase()), top = fn ? 1 : i === last ? 3 : 2;
     const pattern = STRESS?.[w.toLowerCase()], parts = pattern ? syllables(w, pattern.length) : null;
     if (!parts) return `${w}:${fn ? 0 : top}`;
-    return parts.map((part, k) => `${part}:${pattern[k] === "1" ? top : fn ? 0 : 1}`).join("·");
+    return parts.map((part, k) => `${part}:${pattern[k] === "1" ? top : pattern[k] === "2" && !fn ? 1 : 0}`).join("·");
   }).join(" ");
 }

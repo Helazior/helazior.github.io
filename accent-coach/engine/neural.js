@@ -9,7 +9,7 @@ const ORT_URL = new URL("../vendor/ort/", import.meta.url).href;
 export const MODEL = { base: new URL("../model/", import.meta.url).href, parts: ["phon.int8.onnx.part0", "phon.int8.onnx.part1"], version: "base-timit-int8-1" };
 export const ENGINE = "scorer-1";
 
-let names = null, scorer = null;
+let scorer = null;
 let ready = null, ort = null, session = null, vocab = null, dict = null;
 
 async function cached(url, onProgress) {
@@ -61,42 +61,56 @@ export async function decodeTo16k(blob) {
 
 export const tokenize = (text) => (text.toLowerCase().match(/[a-z']+/g) || []).map((w) => w.replace(/^'+|'+$/g, "")).filter(Boolean);
 
-// Returns { words: [...one per word of the text...], prosody, ms } or { error }.
-export async function analyse(pcm, text) {
-  await loadDetector();
-  const t0 = performance.now();
-  const all = tokenize(text);
-  const known = all.map((w) => (dict[w] ? { word: w, phones: dict[w].split(" ") } : null));
-  if (!known.some(Boolean)) return { error: "Aucun mot connu du dictionnaire." };
+function level(pcm) {
   let mean = 0, sd = 0;
   for (let i = 0; i < pcm.length; i++) mean += pcm[i];
   mean /= pcm.length;
   for (let i = 0; i < pcm.length; i++) sd += (pcm[i] - mean) ** 2;
-  sd = Math.sqrt(sd / pcm.length + 1e-7);
-  const input = new Float32Array(pcm.length);
-  for (let i = 0; i < pcm.length; i++) input[i] = (pcm[i] - mean) / sd;
-  const out = (await session.run({ audio: new ort.Tensor("float32", input, [1, input.length]) })).logp;
-  const T = out.dims[1], V = out.dims[2], wp = known.filter(Boolean);
-  names ||= Object.entries(vocab).reduce((a, [k, v]) => { a[v] = k; return a; }, []);
+  return { mean, sd: Math.sqrt(sd / pcm.length + 1e-7) };
+}
+
+// Everything after the phoneme model, shared by the app and the benchmarks (Node).
+// logp: model output (T frames x V classes); runScorer(features) -> { phone, word, utt } or null.
+export async function analyseLogp({ logp, T, V, pcm, text, dict, vocab, runScorer }) {
+  const all = tokenize(text);
+  const known = all.map((w) => (dict[w] ? { word: w, phones: dict[w].split(" ") } : null));
+  if (!known.some(Boolean)) return { error: "Aucun mot connu du dictionnaire." };
+  const wp = known.filter(Boolean);
+  const names = Object.entries(vocab).reduce((a, [k, v]) => { a[v] = k; return a; }, []);
   // 1) what was actually heard, compared with the expected phones
-  const heardPhones = decode(out.data, T, V, names);
+  const heardPhones = decode(logp, T, V, names);
   const m = matchWords(heardPhones, wp);
-  const overall = { verdict: sd < 0.003 ? "silence" : verdict(m.match, m.heardCount, m.wantCount), match: m.match, heard: heardPhones.map((h) => h.phone).join(" ") };
+  const overall = { verdict: level(pcm).sd < 0.003 ? "silence" : verdict(m.match, m.heardCount, m.wantCount), match: m.match, heard: heardPhones.map((h) => h.phone).join(" ") };
   // 2) how well the expected phones fit the audio
-  const scored = scoreUtterance(out.data, T, V, vocab, wp);
+  const scored = scoreUtterance(logp, T, V, vocab, wp);
   if (!scored) return { error: "Je n'ai pas réussi à caler la phrase sur le son (trop court, trop de bruit, ou autre phrase ?).", overall };
   scored.forEach((w, i) => { w.grade = gradeWord(m.words[i], w); });
   // 3) trained scorer: marks like the experts', per sound, per word and for the sentence (0..1)
-  if (scorer) {
+  if (runScorer) {
     try {
-      const f = featurize(out.data, T, V, vocab, scored, m);
-      const r = await scorer.run({ x: new ort.Tensor("float32", f.x, [1, L, D]), ids: new ort.Tensor("int64", f.ids, [1, L]), mk: new ort.Tensor("float32", f.mk, [1, L]) });
-      const u = unpack({ phone: r.phone.data, word: r.word.data, utt: r.utt.data }, f.owner, scored);
+      const f = featurize(logp, T, V, vocab, scored, m);
+      const u = unpack(await runScorer(f), f.owner, scored);
       overall.score = Math.max(0, Math.min(1, u.utt));
       scored.forEach((w, i) => { w.score = u.words[i].score; w.phones.forEach((p, k) => { p.score = u.words[i].phones[k]; }); });
     } catch { /* keep the rule-based result */ }
   }
   let k = 0;
   const words = all.map((w, i) => (known[i] ? { ...scored[k++], known: true } : { word: w, known: false, phones: [], variants: [], issues: [] }));
-  return { words, overall, prosody: prosody(pcm, scored), ms: Math.round(performance.now() - t0), model: MODEL.version, engine: ENGINE };
+  return { words, overall, prosody: prosody(pcm, scored) };
+}
+
+// Returns { words: [...one per word of the text...], overall, prosody, ms } or { error }.
+export async function analyse(pcm, text) {
+  await loadDetector();
+  const t0 = performance.now();
+  const { mean, sd } = level(pcm);
+  const input = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) input[i] = (pcm[i] - mean) / sd;
+  const out = (await session.run({ audio: new ort.Tensor("float32", input, [1, input.length]) })).logp;
+  const runScorer = scorer && (async (f) => {
+    const r = await scorer.run({ x: new ort.Tensor("float32", f.x, [1, L, D]), ids: new ort.Tensor("int64", f.ids, [1, L]), mk: new ort.Tensor("float32", f.mk, [1, L]) });
+    return { phone: r.phone.data, word: r.word.data, utt: r.utt.data };
+  });
+  const result = await analyseLogp({ logp: out.data, T: out.dims[1], V: out.dims[2], pcm, text, dict, vocab, runScorer });
+  return result.error ? result : { ...result, ms: Math.round(performance.now() - t0), model: MODEL.version, engine: ENGINE };
 }

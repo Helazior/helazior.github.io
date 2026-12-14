@@ -1,14 +1,16 @@
 import { compareSentences } from "./diff.js";
-import { SENTENCES, PROMPTS, slug, guessRhythm, loadStress } from "./sentences.js";
+import { SENTENCES, PROMPTS, slug, guessRhythm, loadStress, stressPattern } from "./sentences.js";
 import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUtterances, exportZip } from "./data.js";
 import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { loadAsr, transcribe } from "./engine/asr.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
-import { spell, stressCheck, phonetics } from "./engine/hear.js";
+import { spell, phonetics } from "./engine/hear.js";
+import { analyseStress } from "./engine/stress.js";
+import { measure, globalScore, PART_NAMES } from "./engine/global.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.7.0";
+const APP_VERSION = "0.8.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -439,10 +441,18 @@ function rhythmLine(rhythm, marks = []) {
   return `<p class="rhythm">` + rhythm.split(" ").map((word, i) =>
     `<span class="rw${marks[i] ? " off" : ""}">` + word.split("·").map((syl) => { const [t, l] = syl.split(":"); return `<span class="s${l}">${esc(t)}</span>`; }).join("") + `</span>`).join(" ") + `</p>`;
 }
-const LEGEND = `<p class="legend">Plus c'est gros et gras, plus c'est appuyé (plus long et plus fort). Le gris se dit vite, presque avalé.</p>`;
-// What the learner did, drawn the same way: one size per word, from its measured length and loudness.
-function doneRhythm(words, prominence) {
-  return words.map((w, i) => { const p = prominence[i]; return `${w}:${p === null ? 1 : p < -0.7 ? 0 : p <= 0.7 ? 1 : p < 1.3 ? 2 : 3}`; }).join(" ");
+const LEGEND = `<p class="legend">Plus c'est gros et gras, plus c'est appuyé (plus fort et plus long). Le gris se dit vite, presque avalé. Ta ligne est mesurée syllabe par syllabe : le volume et la longueur de chaque voyelle, comparés au reste de ta phrase.</p>`;
+// What the learner did, drawn the same way: one size per syllable, from the loudness and length of its vowel
+// (engine/stress.js). words: all the words of the analysis; stress: output of analyseStress().
+function doneRhythm(words, stress) {
+  let k = 0;
+  return words.map((w) => {
+    if (!w.known) return `${w.word}:1`;
+    const wi = k++, own = stress.syllables.filter((s) => s.wi === wi), chunks = stress.rhythmWords[wi].split("·").map((c) => c.split(":")[0]);
+    if (!own.length) return `${chunks.join("")}:1`;
+    if (chunks.length === own.length) return chunks.map((t, i) => `${t}:${own[i].level}`).join("·");
+    return `${chunks.join("")}:${Math.max(...own.map((s) => s.level))}`;
+  }).join(" ");
 }
 
 // Both melodies with the words underneath. The model's curve is stretched word by word onto
@@ -497,16 +507,16 @@ async function deepAnalyse(id, audio, text, expected) {
   const box = $("deep");
   if (!detectorWanted()) { box.innerHTML = ""; return; }
   box.innerHTML = `<p class="hint">Analyse des sons et de l'intonation…</p>`;
-  let result, ref = null, understood = null;
+  let result, ref = null, understood = null, pcm = null, fromRecogniser = false;
   try {
     await loadDetector(detectorStatus);
-    const pcm = await decodeTo16k(audio);
+    pcm = await decodeTo16k(audio);
     // What a listener would understand (speech recognition on the device). Also gives the text in free speech.
     try { understood = await transcribe(pcm); } catch { understood = null; }
     if (id && understood !== null) updateUtterance(id, { understood });
     if (!text) {
       if (!understood || !/[a-z]/i.test(understood)) return askWhatWasSaid(id, audio);
-      text = understood;
+      text = understood; fromRecogniser = true;
     }
     result = await analyse(pcm, text);
     if (expected) { try { const r = await fetch(`refs/${slug(expected)}.json`); if (r.ok) ref = await r.json(); } catch { /* no reference for this sentence */ } }
@@ -534,14 +544,18 @@ async function deepAnalyse(id, audio, text, expected) {
     silence: `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>`,
     wrong: `<p class="verdict bad">Ça ne ressemble pas à la phrase attendue (ressemblance ${pct} %). Je ne note pas le détail.</p>`,
     rough: `<p class="verdict warn">Phrase à peine reconnaissable (ressemblance ${pct} %). Plusieurs mots manquent ou sont déformés.</p>`,
-    ok: `<p class="verdict ${note !== null && note < 6.5 ? "warn" : "good"}">${note !== null ? `Note de prononciation : ${note.toFixed(1)} / 10. ` : ""}Phrase reconnue, ressemblance des sons ${pct} %.</p>`,
+    ok: `<p class="verdict ${note !== null && note < 6.5 ? "warn" : "good"}">Phrase reconnue, ressemblance des sons ${pct} %.</p>`,
   }[o.verdict];
+  // Stress of each syllable (engine/stress.js), then the global score: every measure combined with weights
+  // learned from examiners' marks (engine/global.js).
+  const rhythm = currentRhythm(expected || text);
+  const stress = !gone && pcm ? analyseStress(pcm, result, rhythm, stressPattern) : null;
+  if (id) updateUtterance(id, { stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100) } });
+  const values = !gone && pcm ? measure(result, pcm, { reference: expected || (fromRecogniser ? null : text), understood, rhythm, stress }) : null;
+  const g = values ? globalScore(values) : null;
+  if (id && values) updateUtterance(id, { measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
   const known = result.words.filter((w) => w.known);
   const flags = cmp && !gone ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
-  const levels = currentRhythm(expected || text).split(" ").map((word) => Math.max(...word.split("·").map((syl) => Number(syl.split(":")[1]) || 0)));
-  const stress = !gone && result.prosody && levels.length === result.words.length
-    ? stressCheck(result.prosody.words, result.words.map((w, i) => (w.known ? levels[i] : null)).filter((x) => x !== null), known.map((w) => w.phones.length)) : null;
-  if (id) updateUtterance(id, { stress: stress && { corr: stress.corr, flags: stress.flags, prominence: stress.prominence } });
   // A word is red when the trained scorer is confident it is bad, or when the listener test understood another word.
   // The rule-based clues alone only make it orange.
   const scored = result.overall.score !== undefined;
@@ -570,16 +584,39 @@ async function deepAnalyse(id, audio, text, expected) {
     return out;
   });
   const wordNotes = (fl) => known.map((w, i) => ({ w, f: fl[i] })).filter((x) => x.f).map((x) => `<li><span><b>${esc(x.w.word)}</b> : ${esc(x.f.text)}.</span></li>`);
-  const melodyNotes = wordNotes(flags), stressNotes = stress ? wordNotes(stress.flags) : [];
+  const melodyNotes = wordNotes(flags);
+  // Stress notes: one per alert, naming the syllables when the rhythm line has them; then the whole sentence.
+  const stressNotes = !stress ? [] : known.map((w, i) => ({ w, i, f: stress.flags[i] })).filter((x) => x.f).map(({ w, i, f }) => {
+    const chunks = stress.rhythmWords[i].split("·").map((c) => c.split(":")[0]), n = stress.syllables.filter((s) => s.wi === i).length;
+    const text = f.kind === "syllable" && chunks.length === n ? `tu appuies sur « ${chunks[f.said]} », l'appui va sur « ${chunks[f.vi]} »` : f.text;
+    return `<li><span><b>${esc(w.word)}</b> : ${esc(text)}.</span><button data-say="${esc(w.word)}">🔊</button></li>`;
+  });
+  if (stress?.flat) stressNotes.push("<li>Tes syllabes se ressemblent trop en force : exagère les grosses (plus fort et plus long) et avale les grises.</li>");
+  if (stress && !stressNotes.length) stressNotes.push(stress.corr !== null && stress.corr > 0.3 ? "<li>Tu appuies sur les bonnes syllabes.</li>" : "<li>Pas d'erreur nette, mais tes appuis suivent peu ceux attendus : compare les deux lignes.</li>");
+  let markIndex = 0;
+  const stressMarks = stress ? result.words.map((w) => (w.known ? stress.flags[markIndex++] : null)) : [];
   const p = result.prosody;
-  box.innerHTML =
+  const fr = (x) => x.toFixed(1).replace(".", ",");
+  const accent = new Map();
+  for (const w of known) for (const label of [...w.issues.map((i) => i.label), ...(w.grade.addedH ? ["h en trop"] : [])]) accent.set(label, [...(accent.get(label) || []), w.word]);
+  let globalHtml = "";
+  if (g) {
+    const parts = Object.entries(g.parts);
+    // the part whose progress would bring the most points to the global score
+    const first = parts.map(([n, x]) => ({ n, x, gain: (g.weights[n] || 0) * (10 - x.score) })).sort((a, b) => b.gain - a.gain)[0];
+    globalHtml = `<h2>Note globale</h2><div class="global"><div class="gtotal">${fr(g.total)}<small> / 10</small></div>` +
+      `<div class="gparts">${parts.map(([n, x]) => `<span class="gp ${x.score < 6 ? "low" : x.score < 7.5 ? "mid" : "high"}">${PART_NAMES[n]} <b>${fr(x.score)}</b></span>`).join("")}</div>` +
+      `<p class="gwhy">À travailler en premier : <b>${PART_NAMES[first.n].toLowerCase()}</b>${first.x.reason ? `, ${esc(first.x.reason)}` : ""}.</p>` +
+      (accent.size ? `<p class="legend">Accent français repéré, pas compté dans la note : ${[...accent].map(([label, ws]) => `${esc(label)} (${esc([...new Set(ws)].join(", "))})`).join(" ; ")}.</p>` : "") + `</div>`;
+  }
+  box.innerHTML = globalHtml +
     `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` + listener +
     (gone ? "" : `<h2>Phonétique</h2>` + phoTable + `<ul class="notes">${fixNotes.join("") || "<li>Aucun son à corriger repéré.</li>"}</ul>` +
       `<h2>Mots à revoir</h2><ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les mots.</li>"}</ul>` +
       `<p class="legend">Rouge : mot jugé mauvais par le correcteur ou compris de travers. Orange : mot douteux ou erreur typique. La note sur 10 imite celle d'un examinateur (7 et plus : bien compris malgré l'accent).</p>`) +
-    `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(currentRhythm(expected || text)) +
-    (stress ? `<p class="rlabel">Toi (mesuré mot par mot)</p>` + rhythmLine(doneRhythm(known.map((w) => w.word), stress.prominence), stress.flags) : "") + LEGEND +
-    (stress ? `<ul class="notes">${stressNotes.join("") || (stress.corr > 0.3 ? "<li>Tu appuies globalement sur les bons mots.</li>" : "<li>Tes mots forts et faibles ne se distinguent pas assez : exagère les gros, avale les gris.</li>")}</ul>` : "") +
+    `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(rhythm) +
+    (stress ? `<p class="rlabel">Toi (mesuré syllabe par syllabe)</p>` + rhythmLine(doneRhythm(result.words, stress), stressMarks) : "") + LEGEND +
+    (stress ? `<ul class="notes">${stressNotes.join("")}</ul>` : "") +
     (gone ? "" : `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
       `<p class="legend">Ce graphique montre la hauteur de ta voix (grave en bas, aigu en haut), pas sa force. Un écart sur un petit mot ne compte pas : regarde surtout si ta voix monte et descend aux mêmes endroits que le modèle sur les mots importants.</p>` +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +

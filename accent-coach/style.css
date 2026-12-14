@@ -92,3 +92,12 @@ h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left
 .ps i.missing, .pk.missing { color: var(--bad); text-decoration: line-through; opacity: .7; }
 .ps i.extra, .pk.extra { color: var(--warn); vertical-align: super; font-size: .8em; }
 .ps i.soft { color: var(--muted); }
+
+.global { background: var(--card); border-radius: 14px; padding: 12px; margin: 6px 0 14px; }
+.gtotal { font-size: 2.6rem; font-weight: 800; line-height: 1; }
+.gtotal small { font-size: 1rem; color: var(--muted); font-weight: 400; }
+.gparts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.gp { border-radius: 999px; padding: 4px 10px; font-size: .9rem; background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.gp.mid { background: color-mix(in srgb, var(--warn) 20%, transparent); }
+.gp.low { background: color-mix(in srgb, var(--bad) 20%, transparent); }
+.gwhy { margin: 6px 0 0; }
