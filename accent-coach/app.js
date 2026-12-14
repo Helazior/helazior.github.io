@@ -8,7 +8,7 @@ import { recurringPatterns } from "./engine/align.js";
 import { spell, stressCheck, phonetics } from "./engine/hear.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.6.1";
+const APP_VERSION = "0.7.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -528,13 +528,13 @@ async function deepAnalyse(id, audio, text, expected) {
   const cmp = ref ? compareProsody(result.prosody, ref.prosody) : null;
   if (id) updateUtterance(id, { analysis: { ...result, comparison: cmp && { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: ref && { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
 
-  const o = result.overall, pct = Math.round(o.match * 100);
+  const o = result.overall, pct = Math.round(o.match * 100), note = o.score !== undefined ? Math.round(o.score * 100) / 10 : null;
   const gone = o.verdict === "silence" || o.verdict === "wrong";
   const banner = {
     silence: `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>`,
     wrong: `<p class="verdict bad">Ça ne ressemble pas à la phrase attendue (ressemblance ${pct} %). Je ne note pas le détail.</p>`,
     rough: `<p class="verdict warn">Phrase à peine reconnaissable (ressemblance ${pct} %). Plusieurs mots manquent ou sont déformés.</p>`,
-    ok: `<p class="verdict good">Phrase reconnue, ressemblance ${pct} % avec la prononciation attendue.</p>`,
+    ok: `<p class="verdict ${note !== null && note < 6.5 ? "warn" : "good"}">${note !== null ? `Note de prononciation : ${note.toFixed(1)} / 10. ` : ""}Phrase reconnue, ressemblance des sons ${pct} %.</p>`,
   }[o.verdict];
   const known = result.words.filter((w) => w.known);
   const flags = cmp && !gone ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
@@ -542,9 +542,17 @@ async function deepAnalyse(id, audio, text, expected) {
   const stress = !gone && result.prosody && levels.length === result.words.length
     ? stressCheck(result.prosody.words, result.words.map((w, i) => (w.known ? levels[i] : null)).filter((x) => x !== null), known.map((w) => w.phones.length)) : null;
   if (id) updateUtterance(id, { stress: stress && { corr: stress.corr, flags: stress.flags, prominence: stress.prominence } });
+  // A word is red when the trained scorer is confident it is bad, or when the listener test understood another word.
+  // The rule-based clues alone only make it orange.
+  const scored = result.overall.score !== undefined;
+  const wordLevel = (w, wi) => {
+    if (misheard.has(wi) || misheard.has(w.word) || (scored ? w.score < 0.6 : w.grade.level === "red")) return "red";
+    if ((scored && w.score < 0.78) || w.grade.level !== "ok" || w.issues.length || w.grade.addedH) return "orange";
+    return "ok";
+  };
   const line = result.words.map((w, wi) => {
     if (!w.known) return `<span class="w">${esc(w.word)}</span>`;
-    const cls = w.grade.level === "red" || (misheard.has(wi) || misheard.has(w.word)) ? "wrong" : w.grade.level === "orange" || w.issues.length || w.grade.addedH ? "missing" : "ok";
+    const cls = wordLevel(w, wi) === "red" ? "wrong" : wordLevel(w, wi) === "orange" ? "missing" : "ok";
     return `<span class="w ${cls}">${esc(w.word)}</span>`;
   }).join(" ");
   // Phonetics: expected on top, what was heard below, word by word.
@@ -556,7 +564,7 @@ async function deepAnalyse(id, audio, text, expected) {
   const say = (w) => `<button data-say="${esc(w.word)}">🔊</button>`;
   const soundNotes = gone ? [] : known.flatMap((w) => {
     const out = [], g = w.grade;
-    if (g.level !== "ok") out.push(`<li><span><b>${esc(w.word)}</b> : ${g.missing || !g.heard.length ? "je ne l'ai pas entendu" : `j'ai entendu « ${esc(spell(g.heard))} »`}.<br><small>Attendu : ${esc(spell(w.phones.map((p) => p.phone)))}</small></span>${say(w)}</li>`);
+    if (wordLevel(w, result.words.indexOf(w)) !== "ok" && (g.level !== "ok" || (scored && w.score < 0.78))) out.push(`<li><span><b>${esc(w.word)}</b> : ${g.missing || !g.heard.length ? "je ne l'ai pas entendu" : `j'ai entendu « ${esc(spell(g.heard))} »`}.<br><small>Attendu : ${esc(spell(w.phones.map((p) => p.phone)))}</small></span>${say(w)}</li>`);
     if (g.addedH) out.push(`<li><span><b>${esc(w.word)}</b> : un « h » en trop devant la voyelle.<br><small>Attaque directement la voyelle, sans souffle.</small></span>${say(w)}</li>`);
     for (const i of w.issues) out.push(`<li><span><b>${esc(w.word)}</b> : ${esc(i.label)}.<br><small>${esc(i.tip)}</small></span>${say(w)}</li>`);
     return out;
@@ -568,7 +576,7 @@ async function deepAnalyse(id, audio, text, expected) {
     `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` + listener +
     (gone ? "" : `<h2>Phonétique</h2>` + phoTable + `<ul class="notes">${fixNotes.join("") || "<li>Aucun son à corriger repéré.</li>"}</ul>` +
       `<h2>Mots à revoir</h2><ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les mots.</li>"}</ul>` +
-      `<p class="legend">Rouge : mot que je n'ai pas reconnu. Orange : mot douteux ou erreur typique. Sur une voix correcte, environ un mot sur dix est signalé à tort.</p>`) +
+      `<p class="legend">Rouge : mot jugé mauvais par le correcteur ou compris de travers. Orange : mot douteux ou erreur typique. La note sur 10 imite celle d'un examinateur (7 et plus : bien compris malgré l'accent).</p>`) +
     `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(currentRhythm(expected || text)) +
     (stress ? `<p class="rlabel">Toi (mesuré mot par mot)</p>` + rhythmLine(doneRhythm(known.map((w) => w.word), stress.prominence), stress.flags) : "") + LEGEND +
     (stress ? `<ul class="notes">${stressNotes.join("") || (stress.corr > 0.3 ? "<li>Tu appuies globalement sur les bons mots.</li>" : "<li>Tes mots forts et faibles ne se distinguent pas assez : exagère les gros, avale les gris.</li>")}</ul>` : "") +

@@ -2,13 +2,14 @@
 import { scoreUtterance } from "./align.js";
 import { prosody } from "./pitch.js";
 import { decode, matchWords, gradeWord, verdict } from "./hear.js";
+import { featurize, unpack, L, D } from "./scorer.js";
 
 // onnxruntime-web 1.20.1, served with the app so that it does not depend on a CDN.
 const ORT_URL = new URL("../vendor/ort/", import.meta.url).href;
 export const MODEL = { base: new URL("../model/", import.meta.url).href, parts: ["phon.int8.onnx.part0", "phon.int8.onnx.part1"], version: "base-timit-int8-1" };
-export const ENGINE = "hear-2";
+export const ENGINE = "scorer-1";
 
-let names = null;
+let names = null, scorer = null;
 let ready = null, ort = null, session = null, vocab = null, dict = null;
 
 async function cached(url, onProgress) {
@@ -41,6 +42,7 @@ export function loadDetector(onStatus = () => {}) {
     session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
     vocab = await (await fetch(MODEL.base + "vocab.json")).json();
     dict = await (await fetch(MODEL.base + "dict.json")).json();
+    try { scorer = await ort.InferenceSession.create(new Uint8Array(await (await fetch(MODEL.base + "scorer.onnx")).arrayBuffer()), { executionProviders: ["wasm"] }); } catch { scorer = null; }
     onStatus("");
   })().catch((e) => { ready = null; throw e; }));
 }
@@ -84,6 +86,16 @@ export async function analyse(pcm, text) {
   const scored = scoreUtterance(out.data, T, V, vocab, wp);
   if (!scored) return { error: "Je n'ai pas réussi à caler la phrase sur le son (trop court, trop de bruit, ou autre phrase ?).", overall };
   scored.forEach((w, i) => { w.grade = gradeWord(m.words[i], w); });
+  // 3) trained scorer: marks like the experts', per sound, per word and for the sentence (0..1)
+  if (scorer) {
+    try {
+      const f = featurize(out.data, T, V, vocab, scored, m);
+      const r = await scorer.run({ x: new ort.Tensor("float32", f.x, [1, L, D]), ids: new ort.Tensor("int64", f.ids, [1, L]), mk: new ort.Tensor("float32", f.mk, [1, L]) });
+      const u = unpack({ phone: r.phone.data, word: r.word.data, utt: r.utt.data }, f.owner, scored);
+      overall.score = Math.max(0, Math.min(1, u.utt));
+      scored.forEach((w, i) => { w.score = u.words[i].score; w.phones.forEach((p, k) => { p.score = u.words[i].phones[k]; }); });
+    } catch { /* keep the rule-based result */ }
+  }
   let k = 0;
   const words = all.map((w, i) => (known[i] ? { ...scored[k++], known: true } : { word: w, known: false, phones: [], variants: [], issues: [] }));
   return { words, overall, prosody: prosody(pcm, scored), ms: Math.round(performance.now() - t0), model: MODEL.version, engine: ENGINE };
