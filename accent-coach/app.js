@@ -5,7 +5,8 @@ import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
 
-const APP_VERSION = "0.3.1";
+// Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
+const APP_VERSION = "0.3.2";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -13,6 +14,8 @@ const store = {
   set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
 };
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+document.getElementById("version").textContent = "v" + APP_VERSION;
 
 // ---------- Tabs ----------
 let currentTab = "train";
