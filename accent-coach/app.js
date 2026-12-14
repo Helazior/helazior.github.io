@@ -1,12 +1,12 @@
 import { compareSentences } from "./diff.js";
-import { SENTENCES, PROMPTS, slug } from "./sentences.js";
+import { SENTENCES, PROMPTS, slug, guessRhythm } from "./sentences.js";
 import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUtterances, exportZip } from "./data.js";
 import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.3.2";
+const APP_VERSION = "0.4.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -232,6 +232,7 @@ const dictationAllowed = () => !!SR && (!canRecord || (!isMobile && store.get("d
 const recognition = SR ? new SR() : null;
 const MAX_SECONDS = { read: 30, free: 90, chat: 60 };
 let turn = null; // the utterance in progress
+let lastTake = null; // object URL of the last recording, for replay
 
 function micUi(on, hint) {
   $("mic").classList.toggle("on", on);
@@ -366,6 +367,13 @@ async function endTurn() {
   $("deep").innerHTML = "";
   if (t.mode === "read" && text) gradeTraining(text);
   else $("trainResult").innerHTML = `<p class="score">Enregistré (${Math.round((Date.now() - t.startedAt) / 1000)} s).</p>` + (text ? `<p class="heard">La dictée a entendu : « ${esc(text)} »</p>` : "");
+  if (audio) {
+    if (lastTake) URL.revokeObjectURL(lastTake);
+    lastTake = URL.createObjectURL(audio);
+    $("trainResult").insertAdjacentHTML("beforeend", `<div class="row"><button id="replay">▶ Me réécouter</button>${t.mode === "read" ? '<button id="replayModel">▶ Voix modèle</button>' : ""}</div>`);
+    $("replay").addEventListener("click", () => { speechSynthesis?.cancel(); player.src = lastTake; player.playbackRate = 1; player.play(); });
+    $("replayModel")?.addEventListener("click", () => listen(1));
+  }
   // Sound-by-sound analysis: on the expected sentence when reading, on what was understood otherwise.
   const said = t.mode === "read" ? t.expected : text;
   if (audio && said) deepAnalyse(id, audio, said, t.mode === "read" ? t.expected : null);
@@ -423,17 +431,58 @@ async function enableDetector() {
 $("enableDetector").addEventListener("click", enableDetector);
 if (detectorWanted()) enableDetector();
 
-function contourSvg(user, ref) {
-  // both melodies on a common, normalised time axis
-  const path = (c, colour) => {
-    const pts = c.map((v, i) => (v === null ? null : [(i / Math.max(1, c.length - 1)) * 300, 45 - Math.max(-12, Math.min(12, v)) * 3.2]));
-    let d = "", pen = false;
-    for (const p of pts) { if (!p) { pen = false; continue; } d += (pen ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); pen = true; }
-    return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="2" stroke-linecap="round"/>`;
-  };
-  return `<svg viewBox="0 0 300 90" class="contour" role="img" aria-label="Mélodie de ta voix et de la voix modèle">${ref ? path(ref, "var(--muted)") : ""}${path(user, "var(--accent)")}</svg>` +
-    `<p class="legend"><span style="color:var(--accent)">━ toi</span>${ref ? ' <span style="color:var(--muted)">━ voix modèle</span>' : ""}</p>`;
+// The "solution" for rhythm: each syllable drawn as strong as it should be said.
+function rhythmHtml(rhythm) {
+  return `<p class="rhythm">` + rhythm.split(" ").map((word) =>
+    `<span class="rw">` + word.split("·").map((syl) => { const [t, l] = syl.split(":"); return `<span class="s${l}">${esc(t)}</span>`; }).join("") + `</span>`).join(" ") + `</p>` +
+    `<p class="legend">Plus c'est gros et gras, plus tu appuies (plus long, plus fort, plus haut). Le gris se dit vite, presque avalé.</p>`;
 }
+
+// Both melodies with the words underneath. The model's curve is stretched word by word onto
+// the learner's timing, so that the same word sits at the same place on both.
+function contourSvg(user, ref) {
+  const W = 300, TOP = 8, H = 64;
+  const words = user.words;
+  if (!words.length) return "";
+  const t0 = words[0].start, t1 = words[words.length - 1].end, span = Math.max(0.2, t1 - t0);
+  const x = (t) => ((t - t0) / span) * W;
+  const y = (v) => TOP + H / 2 - Math.max(-10, Math.min(10, v)) * (H / 20);
+  const path = (points, colour, width) => {
+    let d = "", pen = false;
+    for (const p of points) { if (!p) { pen = false; continue; } d += (pen ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); pen = true; }
+    return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  };
+  const userPts = user.contour.map((v, k) => (v === null ? null : [x(user.contourStart + k / 100), y(v)]));
+  let refPts = [];
+  if (ref && ref.words.length === words.length) {
+    refPts = ref.contour.map((v, k) => {
+      if (v === null) return null;
+      const t = ref.contourStart + k / 100;
+      let i = ref.words.findIndex((w) => t <= w.end);
+      if (i < 0) i = words.length - 1;
+      const rw = ref.words[i], uw = words[i];
+      if (t < rw.start) {                       // in the gap before this word
+        const prevR = i ? ref.words[i - 1].end : rw.start, prevU = i ? words[i - 1].end : uw.start;
+        const f = rw.start > prevR ? (t - prevR) / (rw.start - prevR) : 0;
+        return [x(prevU + f * (uw.start - prevU)), y(v)];
+      }
+      return [x(uw.start + ((t - rw.start) / Math.max(0.01, rw.end - rw.start)) * (uw.end - uw.start)), y(v)];
+    });
+  }
+  let row = 0, lastEnd = [-99, -99];
+  const labels = words.map((w) => {
+    const cx = (x(w.start) + x(w.end)) / 2, half = w.word.length * 2.4;
+    row = cx - half < lastEnd[0] + 2 ? (cx - half < lastEnd[1] + 2 ? row : 1) : 0;
+    lastEnd[row] = cx + half;
+    return `<line x1="${x(w.start).toFixed(1)}" x2="${x(w.start).toFixed(1)}" y1="${TOP}" y2="${TOP + H}" class="tick"/>` +
+      `<text x="${cx.toFixed(1)}" y="${TOP + H + 11 + row * 10}" text-anchor="middle">${esc(w.word)}</text>`;
+  }).join("");
+  return `<svg viewBox="0 -2 ${W} ${TOP + H + 26}" class="contour" role="img" aria-label="Mélodie de ta voix et de la voix modèle, mot par mot">` +
+    labels + (refPts.length ? path(refPts, "var(--muted)", 1.6) : "") + path(userPts, "var(--accent)", 2.2) + `</svg>` +
+    `<p class="legend"><span style="color:var(--accent)">━ toi</span>${refPts.length ? ' <span style="color:var(--muted)">━ voix modèle, recalée sur tes mots</span>' : ""} · haut = voix aiguë</p>`;
+}
+
+const currentRhythm = (text) => SENTENCES.find((x) => x.text === text)?.rhythm || guessRhythm(text);
 
 async function deepAnalyse(id, audio, text, expected) {
   const box = $("deep");
@@ -463,7 +512,8 @@ async function deepAnalyse(id, audio, text, expected) {
   box.innerHTML =
     `<h2>Sons</h2><p class="target small">${line}</p>` +
     `<ul class="notes">${soundNotes.join("") || "<li>Aucune erreur typique détectée sur les sons testés (th, h, i court et long).</li>"}</ul>` +
-    `<h2>Intonation</h2>` + (p ? contourSvg(p.contour, ref?.prosody.contour) +
+    `<h2>Rythme : la solution</h2>` + rhythmHtml(currentRhythm(expected || text)) +
+    `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
       `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`) +
     `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +

@@ -63,7 +63,7 @@ export function prosody(pcm, words) {
     const p = [], e = [];
     for (let k = a; k < b; k++) { if (f0[k] > 0) p.push(st(f0[k])); e.push(db[k]); }
     return {
-      word: w.word, duration: w.end - w.start, share: (w.end - w.start) / total,
+      word: w.word, start: w.start, end: w.end, duration: w.end - w.start, share: (w.end - w.start) / total,
       pitch: p.length >= 2 ? quantile(p, 0.5) : null, pitchMax: p.length >= 2 ? quantile(p, 0.9) : null,
       loudness: e.length ? Math.max(...e) - meanDb : null,
     };
@@ -72,6 +72,7 @@ export function prosody(pcm, words) {
   return {
     medianHz: median, rangeSt: quantile(sts, 0.9) - quantile(sts, 0.1),
     rangeDb: quantile(loud, 0.9) - quantile(loud, 0.1), speechSeconds: total,
+    contourStart: Math.max(0, lo) / 100,
     contour: Array.from(f0.slice(Math.max(0, lo), Math.min(f0.length, hi)), (x) => (x > 0 ? Math.round(st(x) * 10) / 10 : null)), words: perWord,
   };
 }

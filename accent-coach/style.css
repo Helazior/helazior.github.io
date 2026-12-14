@@ -63,3 +63,11 @@ h2 { font-size: 1rem; margin: 22px 0 4px; }
 .meter { height: 6px; max-width: 220px; margin: 0 auto 8px; background: var(--card); border-radius: 3px; overflow: hidden; }
 #meterBar { height: 100%; width: 0; background: var(--ok); transition: width 60ms linear; }
 h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left: 6px; }
+.contour text { font-size: 8px; fill: var(--fg); }
+.contour .tick { stroke: var(--muted); stroke-width: .4; stroke-dasharray: 2 2; opacity: .5; }
+.rhythm { line-height: 2.1; margin: 4px 0; }
+.rhythm .rw { white-space: nowrap; margin-right: .15em; }
+.rhythm .s0 { font-size: .85rem; font-weight: 300; color: var(--muted); }
+.rhythm .s1 { font-size: 1.05rem; font-weight: 400; }
+.rhythm .s2 { font-size: 1.4rem; font-weight: 700; }
+.rhythm .s3 { font-size: 1.85rem; font-weight: 900; color: var(--accent); }
