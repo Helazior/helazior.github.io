@@ -77,3 +77,6 @@ h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left
 .verdict.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
 .verdict.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
 .verdict.good { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+
+.rlabel { font-size: .8rem; color: var(--muted); margin: 10px 0 0; text-transform: uppercase; letter-spacing: .04em; }
+.rhythm .rw.off { text-decoration: underline wavy var(--warn); text-underline-offset: 6px; }

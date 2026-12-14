@@ -44,11 +44,32 @@ export const PROMPTS = [
 // File name of a sentence's model-voice reference in refs/.
 export const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
 
-const FUNCTION_WORDS = new Set("a an the to of in on at for from with by and or but as than that is are was were am be been has have had do does did can could will would shall should may might must it its it's i'm i've he she we they you i me him her us them my your his our their this these those there so not n't".split(" "));
-// Rough rhythm for a sentence nobody annotated: content words strong, the last one strongest.
+const FUNCTION_WORDS = new Set("he's she's that's there's you're we're they're i'll you'll my your his our their this these those some any so a an the to of in on at for from with by and or but as than that is are was were am be been has have had do does did can could will would shall should may might must it its it's i'm i've he she we they you i me him her us them my your his our their this these those there so not n't".split(" "));
+// Spelling cut into as many chunks as the word has syllables, or null when the spelling does not line up.
+function syllables(word, count) {
+  const groups = [...word.matchAll(/[aeiouy]+/gi)].map((m) => [m.index, m.index + m[0].length]);
+  const low = word.toLowerCase();
+  if (groups.length === count + 1 && /[^aeiouy]e[sd]?$/.test(low) && !/[^aeiouy]le$/.test(low)) groups.pop();   // silent final e
+  if (groups.length !== count || count < 2) return null;
+  const cuts = [0];
+  for (let i = 1; i < groups.length; i++) { const gap = groups[i][0] - groups[i - 1][1]; const at = groups[i][0]; cuts.push(at - (gap >= 2 && /^(th|ph|sh|ch|wh|gh|qu)$/.test(low.slice(at - 2, at)) ? 2 : gap > 0 ? 1 : 0)); }
+  return cuts.map((c, i) => word.slice(c, cuts[i + 1] ?? word.length));
+}
+
+let STRESS = null;   // word -> one digit per syllable (1 main stress, 2 secondary, 0 none), loaded on demand
+export async function loadStress(url) { try { STRESS ||= await (await fetch(url)).json(); } catch { /* word-level rhythm only */ } }
+export function setStress(table) { STRESS = table; }
+
+// Automatic rhythm for any sentence: content words strong, the last one strongest, small grammar words
+// swallowed; inside long words the stressed syllable comes from the pronunciation dictionary.
 export function guessRhythm(text) {
   const words = text.match(/[A-Za-z']+/g) || [];
   let last = -1;
   words.forEach((w, i) => { if (!FUNCTION_WORDS.has(w.toLowerCase())) last = i; });
-  return words.map((w, i) => `${w}:${FUNCTION_WORDS.has(w.toLowerCase()) ? 0 : i === last ? 3 : 2}`).join(" ");
+  return words.map((w, i) => {
+    const fn = FUNCTION_WORDS.has(w.toLowerCase()), top = fn ? 1 : i === last ? 3 : 2;
+    const pattern = STRESS?.[w.toLowerCase()], parts = pattern ? syllables(w, pattern.length) : null;
+    if (!parts) return `${w}:${fn ? 0 : top}`;
+    return parts.map((part, k) => `${part}:${pattern[k] === "1" ? top : fn ? 0 : 1}`).join("·");
+  }).join(" ");
 }

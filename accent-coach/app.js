@@ -1,5 +1,5 @@
 import { compareSentences } from "./diff.js";
-import { SENTENCES, PROMPTS, slug, guessRhythm } from "./sentences.js";
+import { SENTENCES, PROMPTS, slug, guessRhythm, loadStress } from "./sentences.js";
 import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUtterances, exportZip } from "./data.js";
 import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
 import { compareProsody } from "./engine/pitch.js";
@@ -7,7 +7,7 @@ import { recurringPatterns } from "./engine/align.js";
 import { spell, stressCheck } from "./engine/hear.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.5.0";
+const APP_VERSION = "0.5.1";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -432,11 +432,17 @@ async function enableDetector() {
 $("enableDetector").addEventListener("click", enableDetector);
 if (detectorWanted()) enableDetector();
 
+loadStress("model/stress.json");
+
 // The "solution" for rhythm: each syllable drawn as strong as it should be said.
-function rhythmHtml(rhythm) {
-  return `<p class="rhythm">` + rhythm.split(" ").map((word) =>
-    `<span class="rw">` + word.split("·").map((syl) => { const [t, l] = syl.split(":"); return `<span class="s${l}">${esc(t)}</span>`; }).join("") + `</span>`).join(" ") + `</p>` +
-    `<p class="legend">Plus c'est gros et gras, plus tu appuies (plus long, plus fort, plus haut). Le gris se dit vite, presque avalé.</p>`;
+function rhythmLine(rhythm, marks = []) {
+  return `<p class="rhythm">` + rhythm.split(" ").map((word, i) =>
+    `<span class="rw${marks[i] ? " off" : ""}">` + word.split("·").map((syl) => { const [t, l] = syl.split(":"); return `<span class="s${l}">${esc(t)}</span>`; }).join("") + `</span>`).join(" ") + `</p>`;
+}
+const LEGEND = `<p class="legend">Plus c'est gros et gras, plus c'est appuyé (plus long et plus fort). Le gris se dit vite, presque avalé.</p>`;
+// What the learner did, drawn the same way: one size per word, from its measured length and loudness.
+function doneRhythm(words, prominence) {
+  return words.map((w, i) => { const p = prominence[i]; return `${w}:${p === null ? 1 : p < -0.7 ? 0 : p <= 0.7 ? 1 : p < 1.3 ? 2 : 3}`; }).join(" ");
 }
 
 // Both melodies with the words underneath. The model's curve is stretched word by word onto
@@ -508,16 +514,14 @@ async function deepAnalyse(id, audio, text, expected) {
     ok: `<p class="verdict good">Phrase reconnue, ressemblance ${pct} % avec la prononciation attendue.</p>`,
   }[o.verdict];
   const known = result.words.filter((w) => w.known);
-  const flags = cmp && !gone ? cmp.words.map((w) => w.flag) : [];
+  const flags = cmp && !gone ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
   const levels = currentRhythm(expected || text).split(" ").map((word) => Math.max(...word.split("·").map((syl) => Number(syl.split(":")[1]) || 0)));
   const stress = !gone && result.prosody && levels.length === result.words.length
     ? stressCheck(result.prosody.words, result.words.map((w, i) => (w.known ? levels[i] : null)).filter((x) => x !== null), known.map((w) => w.phones.length)) : null;
   if (id) updateUtterance(id, { stress: stress && { corr: stress.corr, flags: stress.flags, prominence: stress.prominence } });
-  let k = 0;
   const line = result.words.map((w) => {
     if (!w.known) return `<span class="w">${esc(w.word)}</span>`;
-    const pf = flags[k] || stress?.flags[k]; k++;
-    const cls = w.grade.level === "red" ? "wrong" : w.grade.level === "orange" || w.issues.length || w.grade.addedH ? "missing" : pf ? "stressy" : "ok";
+    const cls = w.grade.level === "red" ? "wrong" : w.grade.level === "orange" || w.issues.length || w.grade.addedH ? "missing" : "ok";
     return `<span class="w ${cls}">${esc(w.word)}</span>`;
   }).join(" ");
   const say = (w) => `<button data-say="${esc(w.word)}">🔊</button>`;
@@ -535,7 +539,8 @@ async function deepAnalyse(id, audio, text, expected) {
     `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` +
     (gone ? "" : `<ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les sons.</li>"}</ul>` +
       `<p class="legend">Rouge : mot que je n'ai pas reconnu. Orange : mot douteux ou erreur typique. Sur une voix correcte, environ un mot sur dix est signalé à tort.</p>`) +
-    `<h2>Rythme : la solution</h2>` + rhythmHtml(currentRhythm(expected || text)) +
+    `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(currentRhythm(expected || text)) +
+    (stress ? `<p class="rlabel">Toi (mesuré mot par mot)</p>` + rhythmLine(doneRhythm(known.map((w) => w.word), stress.prominence), stress.flags) : "") + LEGEND +
     (stress ? `<ul class="notes">${stressNotes.join("") || (stress.corr > 0.3 ? "<li>Tu appuies globalement sur les bons mots.</li>" : "<li>Tes mots forts et faibles ne se distinguent pas assez : exagère les gros, avale les gris.</li>")}</ul>` : "") +
     (gone ? "" : `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
