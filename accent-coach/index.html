@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14213d">
 <title>Accent Coach</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=0.9.1">
+<link rel="stylesheet" href="style.css?v=0.10.0">
 </head>
 <body>
 <header>
@@ -14,7 +14,7 @@
   <nav>
     <button data-tab="train" class="active">Entraînement</button>
     <button data-tab="chat">Conversation</button>
-    <button data-tab="words">Bilan</button>
+    <button data-tab="words">Stats</button>
     <button data-tab="settings" aria-label="Réglages">⚙</button>
   </nav>
 </header>
@@ -26,6 +26,7 @@
     <div class="seg"><button id="modeFree" class="active">Parole libre</button><button id="modeRead">Lecture</button></div>
     <p class="focus" id="focus"></p>
     <p class="target" id="target"></p>
+    <p class="legend" id="targetHint" hidden>Gros et gras : syllabe à appuyer (plus fort et plus long). Gris : à avaler.</p>
     <div class="row">
       <button id="listen">🔊 Écouter</button>
       <button id="slow">🐢 Lentement</button>
@@ -49,13 +50,13 @@
   </section>
 
   <section id="words" class="tab">
-    <h2>Mes erreurs qui se répètent</h2>
-    <p class="hint">Une alerte isolée peut être une fausse alerte. Une erreur détectée sur plusieurs mots est fiable : c'est celle-là qu'il faut travailler.</p>
-    <ul id="patterns" class="notes"></ul>
+    <div id="stats"></div>
+    <div id="dictBox" hidden>
     <h2>Mots mal compris par la dictée</h2>
     <p class="hint">En mode Lecture, les mots de la phrase que la dictée vocale a transcrits autrement, du plus fréquent au moins fréquent. Touche un mot pour l'écouter.</p>
     <ul id="wordList"></ul>
     <button id="clearWords" class="quiet">Tout effacer</button>
+    </div>
   </section>
 
   <section id="settings" class="tab">
@@ -86,6 +87,6 @@
   <p id="micHint" class="hint">Touche pour parler</p>
 </footer>
 
-<script type="module" src="app.js?v=0.9.1"></script>
+<script type="module" src="app.js?v=0.10.0"></script>
 </body>
 </html>

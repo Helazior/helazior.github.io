@@ -123,3 +123,63 @@ h1 small { font-weight: 400; font-size: .75rem; color: var(--muted); margin-left
 @keyframes sweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
 .ph { padding: 8px 10px; font-size: .95rem; }
 #phDetail { border-left: 3px solid var(--accent); padding-left: 10px; margin: 0 0 10px; }
+/* v0.10.0: force of the words, one bar per syllable against a native's mark */
+.force { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 10px; background: var(--card); border-radius: 12px; padding: 14px 10px 8px; margin: 8px 0; }
+.force .fw { display: inline-flex; flex-direction: column; align-items: stretch; padding: 2px 1px; margin: 0; background: transparent; border: 0; border-radius: 6px; color: inherit; font: inherit; }
+.force .fw:active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.frow { display: flex; gap: 2px; align-items: flex-end; }
+.fs { display: flex; flex-direction: column; align-items: stretch; min-width: 14px; }
+.fb { position: relative; height: 48px; border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--muted) 10%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); }
+.fb i { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--muted) 45%, transparent); }
+.fs.e2 .fb i, .fs.e3 .fb i { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+.fs.hit .fb i { background: var(--ok); }
+.fs.off .fb i { background: var(--bad); }
+.fs.miss .fb i { background: transparent; border: 2px dashed var(--warn); border-bottom: 0; }
+.fb b { position: absolute; left: -2px; right: -2px; height: 2px; margin-bottom: -1px; background: var(--fg); opacity: .8; border-radius: 1px; }
+.fl { font-size: .85rem; line-height: 1.2; margin-top: 4px; text-align: center; white-space: nowrap; }
+.fl.s0 { color: var(--muted); font-weight: 300; }
+.fl.s2 { font-weight: 700; font-size: 1rem; }
+.fl.s3 { font-weight: 900; font-size: 1.05rem; color: var(--accent); }
+.fs.off .fl { text-decoration: underline wavy var(--bad); text-underline-offset: 3px; }
+.fs.miss .fl { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; }
+.fw.unk .fl { color: var(--muted); font-style: italic; }
+.fw.unk .fb { background: transparent; border-bottom-style: dotted; }
+.lk { font-weight: 700; }
+.lk.hit, .lk.high { color: var(--ok); } .lk.off, .lk.low { color: var(--bad); } .lk.miss, .lk.mid { color: var(--warn); }
+.verdict small { font-weight: 400; color: var(--fg); opacity: .85; }
+.gp small { color: var(--muted); font-weight: 400; }
+/* parts of a result that fold */
+details.sec { margin: 14px 0 0; }
+details.sec > summary { color: var(--fg); font-weight: 700; font-size: 1rem; padding: 4px 0; list-style-position: inside; }
+details.sec details.sec > summary { font-weight: 600; font-size: .92rem; color: var(--muted); }
+.gnum { font-size: 1.25rem; }
+.fsum { margin: 4px 0; font-size: .92rem; font-weight: 400; }
+#phBtns button { padding: 8px 10px; font-size: .92rem; }
+/* statistics */
+h2.big { font-size: 1.25rem; margin-top: 4px; }
+.prio { padding-left: 1.4em; margin: 10px 0; }
+.prio li { background: var(--card); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; border-left: 4px solid var(--warn); }
+.prio li:first-child { border-left-color: var(--bad); }
+.prio li::marker { font-weight: 800; color: var(--muted); }
+.prio p { margin: 4px 0 0; font-size: .92rem; }
+.prio .tip { color: var(--muted); }
+table.cmp { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 12px; overflow: hidden; font-size: .92rem; }
+.cmp th, .cmp td { padding: 7px 10px; text-align: right; white-space: nowrap; }
+.cmp td:first-child { white-space: normal; }
+.cmp th:first-child, .cmp td:first-child { text-align: left; }
+.cmp th { color: var(--muted); font-weight: 600; font-size: .8rem; }
+.cmp tbody tr { border-top: 1px solid color-mix(in srgb, var(--muted) 20%, transparent); }
+.cmp td:first-child { border-left: 4px solid transparent; }
+.cmp tr.high td:first-child { border-left-color: var(--ok); }
+.cmp tr.mid td:first-child { border-left-color: var(--warn); }
+.cmp tr.low td:first-child { border-left-color: var(--bad); }
+.cmp td:last-child { color: var(--muted); }
+.wchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.wchip { padding: 5px 10px; border-radius: 999px; font-size: .92rem; }
+.wchip small { color: var(--muted); }
+/* the sentence to read, drawn with its stress */
+.target.rhythm { margin: 0 0 6px; line-height: 1.8; }
+.target.rhythm .s0 { font-size: 1.05rem; }
+.target.rhythm .s1 { font-size: 1.3rem; }
+.target.rhythm .s2 { font-size: 1.6rem; }
+.target.rhythm .s3 { font-size: 1.95rem; }

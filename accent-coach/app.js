@@ -6,13 +6,14 @@ import { wavBlob, VOICE } from "./engine/tts.js";
 import { splitPhrases } from "./engine/segment.js";
 import { engine } from "./engine/client.js";
 import { compareProsody } from "./engine/pitch.js";
-import { recurringPatterns } from "./engine/align.js";
 import { spell, phonetics } from "./engine/hear.js";
 import { analyseStress } from "./engine/stress.js";
 import { measure, globalScore, PART_NAMES } from "./engine/global.js";
+import { forceSummary, forceTotals, forceRecord, FORCE_NATIVE } from "./engine/force.js";
+import { sentencesOf, computeStats, stressAlertsOf, NATIVE } from "./stats.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.9.1";
+const APP_VERSION = "0.10.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -65,17 +66,57 @@ function noteWord(word, heard) {
   words[key] = entry;
   store.set("words", words);
 }
-async function renderPatterns() {
-  let items = [];
-  try { items = (await allUtterances()).map((u) => u.analysis?.words).filter(Boolean); } catch { /* no storage */ }
-  const patterns = recurringPatterns(items);
-  $("patterns").innerHTML = patterns.length
-    ? patterns.map((p) => `<li><span><b>${esc(p.label)}</b> : ${p.hits} fois sur ${p.chances}<br><small>${esc(p.tip)} Mots : ${esc(p.words.slice(0, 8).join(", "))}</small></span></li>`).join("")
-    : `<li>${items.length ? "Aucune erreur qui se répète pour l'instant." : "Active le détecteur dans l'onglet Entraînement et enregistre quelques phrases."}</li>`;
+// ---------- Statistics: what to work on first ----------
+const dayFr = (iso) => new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
+const period = (a, b) => (!a ? "" : dayFr(a) === dayFr(b) ? `, le ${dayFr(a)}` : `, du ${dayFr(a)} au ${dayFr(b)}`);
+const pc = (x) => `${Math.round(x * 100)}\u00a0%`;
+async function renderStats() {
+  const box = $("stats");
+  let utterances = [];
+  try { utterances = await allUtterances(); } catch { /* no storage */ }
+  const S = sentencesOf(utterances);
+  if (!S.length) {
+    box.innerHTML = `<h2 class="big">Ce qu'il faut travailler</h2><p class="hint">Pas encore de phrase analysée. Active l'analyse dans l'onglet Entraînement, puis parle ou lis quelques phrases : leurs résultats s'additionnent ici.</p>`;
+    return;
+  }
+  const st = computeStats(S), f = st.force;
+  const prio = st.priorities.slice(0, 4);
+  // rows "you / a native", coloured by how close they are
+  const row = (label, mine, native, level, fmt = pc) => mine === null || mine === undefined || Number.isNaN(mine) ? "" :
+    `<tr class="${level}"><td>${label}</td><td><b>${fmt(mine)}</b></td><td>${fmt(native)}</td></tr>`;
+  const lv = (x, good, mid, higherIsBetter = true) => (higherIsBetter ? (x >= good ? "high" : x >= mid ? "mid" : "low") : (x <= good ? "high" : x <= mid ? "mid" : "low"));
+  const num = (x) => fr1(x);
+  const table = `<table class="cmp"><thead><tr><th></th><th>Toi</th><th>Un natif</th></tr></thead><tbody>` +
+    row("Phrases plates (force trop égale)", f.flat, NATIVE.flat, lv(f.flat ?? 0, 0.2, 0.4, false)) +
+    row("Contraste entre syllabes fortes et faibles", f.ratio === null ? null : Math.max(0, f.ratio), 1, lv(f.ratio ?? 0, 0.8, 0.6)) +
+    row("Syllabes fortes bien marquées", f.marked, NATIVE.marked, lv(f.marked ?? 0, 0.55, 0.45)) +
+    row("Bonne syllabe dans les mots longs", f.placement, NATIVE.placement, lv(f.placement ?? 0, 0.7, 0.6)) +
+    row("Mots lus compris de travers", st.heard, NATIVE.heard, lv(st.heard ?? 0, 0.08, 0.14, false)) +
+    row("Débit (sons par seconde)", st.rate, NATIVE.rate, lv(st.rate ?? 0, 12, 10.5), num) +
+    row("Phrases hachées mot à mot", st.chop, 0, lv(st.chop ?? 0, 0.02, 0.1, false)) +
+    row("Amplitude de la mélodie (demi-tons)", st.range, NATIVE.range, lv(st.range ?? 0, 6, 5), num) +
+    `</tbody></table><p class="legend">« Un natif » : moyenne de 166 enregistrements d'Anglais natifs, mesurés par la même appli. <span class="lk high">Vert</span> : proche d'un natif, <span class="lk mid">orange</span> : à surveiller, <span class="lk low">rouge</span> : loin.</p>`;
+  const chipWords = (list, fmt) => list.map((w) => `<button class="wchip" data-say="${esc(w.key)}">${esc(w.key)} <small>${fmt(w)}</small></button>`).join("");
+  const partChips = Object.entries(st.parts).filter(([, x]) => x !== null).map(([n, x]) => `<span class="gp ${x < 6 ? "low" : x < 7.5 ? "mid" : "high"}">${PART_NAMES[n]} <b>${fr1(x)}</b> <small>(natif ${fr1(NATIVE.parts[n])})</small></span>`).join("");
+  box.innerHTML = `<h2 class="big">Ce qu'il faut travailler</h2>` +
+    `<p class="hint">Sur ${st.n} phrase${st.n > 1 ? "s" : ""} analysée${st.n > 1 ? "s" : ""} (${st.read} lue${st.read > 1 ? "s" : ""}, ${st.free} en parole libre)${period(st.first, st.last)}. La force et le rythme passent avant les sons, comme tu l'as choisi.</p>` +
+    (prio.length ? `<ol class="prio">${prio.map((x) => `<li><b>${esc(x.title)}</b><p>${esc(x.text)}</p><p class="tip">${esc(x.tip)}</p></li>`).join("")}</ol>`
+      : `<p class="verdict good">Rien d'alarmant : tu es proche d'un natif sur tout ce que je mesure.</p>`) +
+    `<h2>Note globale</h2><div class="global"><div class="gtotal">${st.total === null ? "–" : fr1(st.total)}<small> / 10 · un natif : ${fr1(NATIVE.total)}</small></div>` +
+    (st.recent ? `<p class="gwhy">Tes ${st.recent.n} phrases les plus récentes : <b>${fr1(st.recent.now)}</b> de moyenne, contre ${fr1(st.recent.before)} pour les précédentes.</p>` : "") +
+    (partChips ? `<div class="gparts">${partChips}</div>` : "") + `</div>` +
+    `<h2>Toi et un natif</h2>` + table +
+    (f.words.length ? `<h2>Mots longs accentués sur la mauvaise syllabe</h2><div class="wchips">${chipWords(f.words, (w) => `${w.n} fois`)}</div>` : "") +
+    (f.weak.length ? `<h2>Mots importants pas assez appuyés</h2><div class="wchips">${chipWords(f.weak, (w) => `${w.n} fois`)}</div>` : "") +
+    (st.misheard.length ? `<h2>Mots lus compris de travers</h2><div class="wchips">${chipWords(st.misheard, (w) => `${w.n} fois${w.extra[0] ? `, compris « ${esc(w.extra[0])} »` : ""}`)}</div>` : "") +
+    `<h2>Sons qui reviennent</h2><ul class="notes">${st.sounds.length ? st.sounds.map((p) => `<li><span><b>${esc(p.label)}</b> : ${p.hits} fois sur ${p.chances}<br><small>${esc(p.tip)} Mots : ${esc(p.words.slice(0, 8).join(", "))}</small></span></li>`).join("") : "<li>Aucune erreur de son qui se répète pour l'instant.</li>"}</ul>` +
+    `<p class="legend">Touche un mot pour l'écouter. Une alerte isolée peut être une fausse alerte ; une erreur qui revient sur plusieurs phrases est fiable.</p>`;
 }
+$("stats").addEventListener("click", (e) => { const b = e.target.closest("button[data-say]"); if (b) speak(b.dataset.say, 0.8); });
 function renderWords() {
-  renderPatterns();
+  renderStats();
   const words = Object.entries(store.get("words", {})).sort((a, b) => b[1].count - a[1].count);
+  $("dictBox").hidden = !words.length;
   $("wordList").innerHTML = words.length
     ? words.map(([w, e]) => `<li data-w="${esc(w)}"><span><b>${esc(w)}</b> ${e.heard.length ? `<small>entendu : ${esc(e.heard.join(", "))}</small>` : ""}</span><small>${e.count}×</small></li>`).join("")
     : `<li>Rien pour l'instant. Les mots mal reconnus à l'entraînement apparaîtront ici.</li>`;
@@ -88,19 +129,38 @@ let sentenceIndex = store.get("sentenceIndex", 0) % SENTENCES.length;
 let target = SENTENCES[sentenceIndex];
 let freeMode = store.get("mode", "free") !== "read";   // free speech first
 let promptIndex = store.get("promptIndex", 0) % PROMPTS.length;
+// The sentence to read is drawn with its stress: big and bold = say it strong, grey = swallow it.
+function paintTarget() {
+  $("targetHint").hidden = freeMode;
+  $("target").classList.toggle("rhythm", !freeMode);
+  if (freeMode) { $("target").textContent = PROMPTS[promptIndex]; return; }
+  $("target").innerHTML = rhythmSpans(currentRhythm(target.text));
+}
 function showTarget() {
   $("modeRead").classList.toggle("active", !freeMode);
   $("modeFree").classList.toggle("active", freeMode);
   $("listen").hidden = $("slow").hidden = $("customBox").hidden = freeMode;
   $("next").textContent = freeMode ? "Sujet suivant" : "Phrase suivante";
   $("focus").textContent = freeMode ? "Parle librement en anglais, comme dans une vraie conversation. J'analyse chaque phrase dès que tu fais une pause." : target.focus ? "On travaille : " + target.focus : "";
-  $("target").textContent = freeMode ? PROMPTS[promptIndex] : target.text;
+  paintTarget();
   $("trainResult").innerHTML = "";
   $("deep").innerHTML = "";
   freeTake = null;
 }
-$("modeRead").addEventListener("click", () => { freeMode = false; store.set("mode", "read"); showTarget(); });
-$("modeFree").addEventListener("click", () => { freeMode = true; store.set("mode", "free"); showTarget(); });
+$("modeRead").addEventListener("click", () => { if (!freeMode) return; freeMode = false; store.set("mode", "read"); if (freeTake) stashedTake = freeTake; showTarget(); });
+$("modeFree").addEventListener("click", () => {
+  if (freeMode) return;
+  freeMode = true; store.set("mode", "free"); showTarget();
+  if (stashedTake) restoreTake(stashedTake);   // back to the take after training on one of its phrases
+});
+// A phrase said in free speech becomes the sentence to read: listen to the model, say it again, compare.
+function trainOn(text) {
+  stashedTake = freeTake;
+  freeMode = false; store.set("mode", "read");
+  target = { text, focus: "ta phrase de parole libre. Touche « Parole libre » pour revenir à ta prise." };
+  showTarget();
+  $("train").scrollIntoView({ block: "start" });
+}
 // Model voice: the British reference of the sentence (stored in refs/, or generated on the device for any other
 // sentence once the detector is on), else the device voice.
 const player = new Audio();
@@ -121,6 +181,7 @@ $("listen").addEventListener("click", () => listen(1));
 $("slow").addEventListener("click", () => listen(0.7));
 $("next").addEventListener("click", () => {
   if (freeMode) {
+    stashedTake = null;
     promptIndex = (promptIndex + 1) % PROMPTS.length;
     store.set("promptIndex", promptIndex);
   } else {
@@ -136,6 +197,7 @@ $("useCustom").addEventListener("click", () => {
 });
 function gradeTraining(heard) {
   const { words, score } = compareSentences(target.text, heard);
+  $("target").classList.remove("rhythm");
   $("target").innerHTML = words.map((w) => `<span class="w ${w.status}">${esc(w.word)}</span>`).join(" ");
   const problems = words.filter((w) => w.status !== "ok");
   problems.forEach((w) => noteWord(w.word, w.heard));
@@ -535,25 +597,12 @@ async function enableDetector() {
 $("enableDetector").addEventListener("click", enableDetector);
 if (detectorWanted()) enableDetector();
 
-loadStress("model/stress.json");
+loadStress("model/stress.json").then(() => { if (!freeMode && !turn) paintTarget(); });   // the dictionary gives the stress of typed sentences
 
-// The "solution" for rhythm: each syllable drawn as strong as it should be said.
-function rhythmLine(rhythm, marks = []) {
-  return `<p class="rhythm">` + rhythm.split(" ").map((word, i) =>
-    `<span class="rw${marks[i] ? " off" : ""}">` + word.split("·").map((syl) => { const [t, l] = syl.split(":"); return `<span class="s${l}">${esc(t)}</span>`; }).join("") + `</span>`).join(" ") + `</p>`;
-}
-const LEGEND = `<p class="legend">Plus c'est gros et gras, plus c'est appuyé (plus fort et plus long). Le gris se dit vite, presque avalé. Ta ligne est mesurée syllabe par syllabe : le volume et la longueur de chaque voyelle, comparés au reste de ta phrase.</p>`;
-// What the learner did, drawn the same way: one size per syllable, from the loudness and length of its vowel
-// (engine/stress.js). words: all the words of the analysis; stress: output of analyseStress().
-function doneRhythm(words, stress) {
-  let k = 0;
-  return words.map((w) => {
-    if (!w.known) return `${w.word}:1`;
-    const wi = k++, own = stress.syllables.filter((s) => s.wi === wi), chunks = stress.rhythmWords[wi].split("·").map((c) => c.split(":")[0]);
-    if (!own.length) return `${chunks.join("")}:1`;
-    if (chunks.length === own.length) return chunks.map((t, i) => `${t}:${own[i].level}`).join("·");
-    return `${chunks.join("")}:${Math.max(...own.map((s) => s.level))}`;
-  }).join(" ");
+// The "solution" for stress, shown on the sentence to read: each syllable drawn as strong as it should be said.
+function rhythmSpans(rhythm) {
+  return rhythm.split(" ").map((word) =>
+    `<span class="rw">` + word.split("·").map((syl) => { const [t, l] = syl.split(":"); return `<span class="s${l}">${esc(t)}</span>`; }).join("") + `</span>`).join(" ");
 }
 
 // Both melodies with the words underneath. The model's curve is stretched word by word onto
@@ -678,15 +727,29 @@ async function deepAnalyse(id, audio, text, expected, { free = false } = {}) {
 // recognition worker), then analysed exactly like a read sentence (phoneme worker), in the background: the two
 // workers run side by side. The phrase on screen also gets its model voice, once the recording is over.
 let freeTake = null;
+let stashedTake = null;   // the take left for "Entraîne-toi sur cette phrase", shown again back in free speech
 function newTake(id = null, audio = null) {
+  stashedTake = null;
   const take = (freeTake = { id, audio, phrases: [], marks: [], current: -1, recording: false, box: $("deep"), eta: null });
-  // the phrases before the one on screen, its detail, then the phrases after it
-  take.box.innerHTML = `<h2>Ce que tu as dit, phrase par phrase</h2><div id="phProg"></div><p class="gsum" id="phSum"></p>` +
+  mountTake(take);
+  return take;
+}
+// The skeleton of a take on the page: the phrases before the one on screen, its detail, then the phrases after it.
+function mountTake(take) {
+  take.box.innerHTML = `<h2>Ce que tu as dit, phrase par phrase</h2><div id="phProg"></div><div class="gsum" id="phSum"></div>` +
     `<p class="legend" id="phLegend" hidden>Chaque phrase est analysée comme une phrase lue, sur ce que j'ai compris : un mot compris de travers était donc mal prononcé. Touche une phrase pour voir son détail.</p>` +
-    `<div class="phrases" id="phChips"></div><div id="phDetail" hidden><div class="row" id="phBtns"><button id="phMe">▶ Ma phrase</button><button id="phModel">▶ Voix modèle</button><button id="phSlow">▶ Lentement</button></div>` +
+    `<div class="phrases" id="phChips"></div><div id="phDetail" hidden><div class="row" id="phBtns"><button id="phMe">▶ Ma phrase</button><button id="phModel">▶ Voix modèle</button><button id="phSlow">▶ Lentement</button>` +
+    `<button id="phTrain">🎯 M'entraîner dessus</button><button id="phFix">✎ Corriger le texte</button></div>` +
     `<div id="phraseDeep"></div></div><div class="phrases" id="phChips2"></div><div id="phFeedback"></div>`;
   const tick = setInterval(() => (freeTake === take ? renderProgress(take) : clearInterval(tick)), 1000);
-  return take;
+}
+// Back from training on one phrase: the take as it was.
+function restoreTake(take) {
+  freeTake = take;
+  mountTake(take);
+  $("phFeedback").innerHTML = feedbackHtml(take.id);
+  renderTake(take);
+  if (take.current >= 0) showPhrase(take, take.current);
 }
 const visible = (take) => take.phrases.filter((p) => p.state !== "empty");
 function addPhrase(take, start, pcm) {
@@ -715,7 +778,15 @@ function persistTake(take) {
   const ps = take.phrases.filter((p) => p.text);
   updateUtterance(take.id, {
     understood: ps.map((p) => p.text).join(" "), phrases: ps.map(({ start, end, text }) => ({ start, end, text })),
-    phraseResults: ps.map((p) => ({ text: p.text, total: take.marks[p.i]?.global?.total ?? null, measures: take.marks[p.i]?.measures ?? null })),
+    // per phrase, what the statistics screen adds up (stats.js)
+    phraseResults: ps.map((p) => {
+      const m = take.marks[p.i] || {}, known = (m.analysis?.words || []).filter((w) => w.known);
+      return {
+        text: p.text, total: m.global?.total ?? null, parts: m.global?.parts ?? null, measures: m.measures ?? null, force: m.force ?? null,
+        words: known.map((w) => ({ word: w.word, score: w.score, variants: (w.variants || []).map(({ from, to, label, tip, flagged }) => ({ from, to, label, tip, flagged })) })),
+        stressAlerts: stressAlertsOf(known, m.stress),
+      };
+    }),
   });
 }
 function renderTake(take) {
@@ -740,6 +811,19 @@ function estimate(take) {
   const last = waiting.length ? waiting[waiting.length - 1].pcm.length / 16000 : 0;
   return { s: Math.max(waiting.length * a + last * b, (sec(waiting) + sec(heard)) * b) / 1000, at: performance.now() };
 }
+// Force over the whole take: the figures added up, and the problem met most often.
+const FORCE_KIND = { syllable: "l'appui sur la mauvaise syllabe d'un mot", flat: "une voix trop plate", soft: "un relief pas assez marqué", misplaced: "la force mise ailleurs que sur les syllabes fortes" };
+function takeForceHtml(sums) {
+  if (!sums.length) return "";
+  const t = forceTotals(sums);
+  const bits = [
+    t.ratio !== null && `contraste fort/faible <b>${pct(t.ratio)}</b> d'un natif`,
+    t.strong && `<b>${t.hit}</b> syllabes fortes bien marquées sur ${t.strong}`,
+    t.longTotal && `bonne syllabe dans <b>${t.longRight}</b> mots longs sur ${t.longTotal}`,
+  ].filter(Boolean);
+  return `<p class="fsum">Force des mots : ${bits.join(" · ")}.</p>` +
+    (t.top ? `<p class="fsum">À travailler : <b>${FORCE_KIND[t.top.kind]}</b> (${t.top.n} phrase${t.top.n > 1 ? "s" : ""} sur ${t.n}).</p>` : "");
+}
 function renderProgress(take) {
   const prog = $("phProg");
   if (freeTake !== take || !prog) return;
@@ -756,7 +840,7 @@ function renderProgress(take) {
   }
   prog.innerHTML = "";
   const ts = ps.map((p) => p.core?.total).filter((x) => typeof x === "number");
-  $("phSum").textContent = ts.length ? `Note moyenne sur ${ts.length} phrase${ts.length > 1 ? "s" : ""} : ${fr1(ts.reduce((a, b) => a + b, 0) / ts.length)} / 10` : "";
+  $("phSum").innerHTML = (ts.length ? `<p>Note moyenne sur ${ts.length} phrase${ts.length > 1 ? "s" : ""} : ${fr1(ts.reduce((a, b) => a + b, 0) / ts.length)} / 10</p>` : "") + takeForceHtml(ps.map((p) => p.core?.force).filter(Boolean));
   if (!visible(take).length) $("phraseDeep").innerHTML = `<p class="verdict bad">Je n'ai reconnu aucun mot. Parle un peu plus fort ou plus près du téléphone.</p>`;
 }
 function showPhrase(take, i) {
@@ -799,7 +883,9 @@ async function analyseCore({ pcm, text, expected = null, understood = null, from
   // learned from examiners' marks (engine/global.js).
   core.rhythm = currentRhythm(expected || text);
   const stress = (core.stress = !core.gone && pcm ? analyseStress(pcm, result, core.rhythm, stressPattern) : null);
-  save({ stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100) } });
+  core.force = stress ? forceSummary(stress) : null;
+  save({ stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100), expected: stress.syllables.map((s) => s.expected) },
+    force: core.force && forceRecord(core.force) });
   const values = !core.gone && pcm ? measure(result, pcm, { reference: expected || (fromRecogniser ? null : text), understood, rhythm: core.rhythm, stress }) : null;
   const g = values ? globalScore(values) : null;
   if (values) save({ measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
@@ -814,9 +900,75 @@ async function analyseSentence(opts) {
   return { html: renderAnalysis(core, ref), total: core.total };
 }
 
+// ---------- Force of the words ----------
+// One bar per syllable: the learner's force (loudness and length of the vowel against the rest of the sentence,
+// engine/stress.js), with a mark at the force a native gives such a syllable (engine/force.js).
+const FORCE_RANGE = [-1.5, 1.5];
+const barPct = (prom) => Math.round(Math.max(4, Math.min(100, ((prom - FORCE_RANGE[0]) / (FORCE_RANGE[1] - FORCE_RANGE[0])) * 100)));
+function forceBars(result, stress, states) {
+  let k = 0;
+  const col = (s, j, label) => `<span class="fs e${s.expected}${states[j] ? " " + states[j] : ""}"><span class="fb"><i style="height:${barPct(s.prom)}%"></i><b style="bottom:${barPct(FORCE_NATIVE.target[s.expected])}%"></b></span>${label === null ? "" : `<span class="fl s${s.expected}">${esc(label)}</span>`}</span>`;
+  return `<div class="force">` + result.words.map((w) => {
+    if (!w.known) return `<span class="fw unk"><span class="frow"><span class="fs"><span class="fb"></span><span class="fl">${esc(w.word)}</span></span></span></span>`;
+    const wi = k++, own = stress.syllables.map((s, j) => ({ s, j })).filter(({ s }) => s.wi === wi);
+    const chunks = stress.rhythmWords[wi].split("·").map((c) => c.split(":")[0]);
+    if (!own.length) return `<span class="fw"><span class="fl">${esc(chunks.join(""))}</span></span>`;
+    const split = chunks.length === own.length;
+    const top = Math.max(...own.map(({ s }) => s.expected));
+    return `<button class="fw" data-say="${esc(w.word)}"><span class="frow">${own.map(({ s, j }, n) => col(s, j, split ? chunks[n] : null)).join("")}</span>` +
+      (split ? "" : `<span class="fl s${top}">${esc(chunks.join(""))}</span>`) + `</button>`;
+  }).join("") + `</div>`;
+}
+const pct = (x) => `${Math.max(0, Math.round(x * 100))}\u00a0%`;
+const level3 = (x, hi, mid) => (x >= hi ? "high" : x >= mid ? "mid" : "low");
+// The one line that says what to fix first, and how.
+function forceVerdict(f, stress, known) {
+  const m = f.main, word = (wi) => known[wi]?.word || "";
+  const chunks = (wi) => stress.rhythmWords[wi].split("·").map((c) => c.split(":")[0]);
+  if (m.kind === "syllable") {
+    const c = chunks(m.wi), n = stress.syllables.filter((s) => s.wi === m.wi).length;
+    return c.length === n
+      ? { cls: "warn", title: `« ${word(m.wi)} » : appuie sur « ${c[m.vi]} », pas sur « ${c[m.said]} ».`, tip: `Dis « ${c[m.vi]} » plus fort et plus long, et avale le reste du mot.` }
+      : { cls: "warn", title: `« ${word(m.wi)} » : l'appui n'est pas sur la bonne syllabe.`, tip: "Écoute le mot et mets la force au même endroit." };
+  }
+  if (m.kind === "flat") return { cls: "warn", title: "Trop plat : tes syllabes fortes ressortent à peine.", tip: "Exagère : plus fort et plus long sur les syllabes en gras, et avale les petites." };
+  if (m.kind === "soft") return { cls: "warn", title: "Un peu plat : la force est au bon endroit, mais pas assez marquée.", tip: "Exagère encore les syllabes en gras, et avale davantage les petites." };
+  if (m.kind === "misplaced") return { cls: "warn", title: "Tu mets de la force, mais pas aux bons endroits.", tip: "Vise les traits : tes barres doivent monter sur les syllabes en gras et rester basses ailleurs." };
+  const d = m.detail;
+  if (d?.kind === "weak") return { cls: "good", title: `Bon relief. Seul détail : « ${word(d.wi)} » mérite plus de force.`, tip: "" };
+  if (d?.kind === "strong") return { cls: "good", title: `Bon relief. Seul détail : « ${word(d.wi)} » est trop appuyé, avale-le.`, tip: "" };
+  return { cls: "good", title: "Bon relief : tes syllabes fortes ressortent bien.", tip: "" };
+}
+function forceHtml(core) {
+  const { result, stress, force: f } = core;
+  const known = result.words.filter((w) => w.known);
+  const v = forceVerdict(f, stress, known);
+  const figures = [
+    f.ratio !== null && `<span class="gp ${level3(f.ratio, 0.67, 0.46)}">Contraste fort/faible <b>${pct(f.ratio)}</b> d'un natif</span>`,
+    f.strong && `<span class="gp ${level3(f.hit / f.strong, 0.55, 0.4)}">Syllabes fortes marquées <b>${f.hit}/${f.strong}</b></span>`,
+    f.longTotal && `<span class="gp ${level3(f.longRight / f.longTotal, 1, 0.5)}">Mots longs bien accentués <b>${f.longRight}/${f.longTotal}</b></span>`,
+  ].filter(Boolean).join("");
+  // the other alerts, one per word, besides the one in the verdict
+  const shown = f.main.kind === "syllable" ? f.main.wi : f.main.detail?.wi;
+  const notes = known.map((w, i) => ({ w, i, fl: stress.flags[i] })).filter((x) => x.fl && x.i !== shown).map(({ w, i, fl }) => {
+    const c = stress.rhythmWords[i].split("·").map((x) => x.split(":")[0]), n = stress.syllables.filter((s) => s.wi === i).length;
+    const text = fl.kind === "syllable" && c.length === n ? `appuie sur « ${c[fl.vi]} », pas sur « ${c[fl.said]} »` : fl.text;
+    return `<li><span><b>${esc(w.word)}</b> : ${esc(text)}.</span><button data-say="${esc(w.word)}">🔊</button></li>`;
+  });
+  return `<p class="verdict ${v.cls}">${esc(v.title)}${v.tip ? `<br><small>${esc(v.tip)}</small>` : ""}</p>` +
+    forceBars(result, stress, f.states) +
+    (figures ? `<div class="gparts">${figures}</div>` : "") +
+    (notes.length ? `<ul class="notes">${notes.join("")}</ul>` : "") +
+    `<p class="legend">Barre : ta force sur chaque syllabe (volume et longueur de la voyelle, comparés au reste de ta phrase). Trait : la force qu'y met un natif. Gras : syllabe à appuyer, gris : à avaler. <span class="lk hit">Vert</span> : syllabe forte qui arrive près du trait, <span class="lk off">rouge</span> : appui en trop ou qui manque, <span class="lk miss">orange</span> : syllabe qui devait porter l'appui. Touche un mot pour l'écouter.</p>`;
+}
+// A part of the page that can be folded; the choice is remembered.
+function section(key, title, body, open = true) {
+  return `<details class="sec" data-sec="${key}"${store.get("sec_" + key, open) ? " open" : ""}><summary>${title}</summary>${body}</details>`;
+}
+
 // The page of one analysed sentence. ref: the model voice's measures (null: none; voicePending: still coming).
 function renderAnalysis(core, ref, { voicePending = false } = {}) {
-  const { result, expected, understood, phrase, stress, g, rhythm } = core;
+  const { result, expected, understood, phrase, stress, g } = core;
   if (core.error) return result.overall?.verdict === "silence" ? `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>` : `<p class="hint">Analyse impossible : ${esc(result.error)}</p>`;
   // Listener test: which expected words were understood as something else?
   let listener = "";
@@ -825,11 +977,10 @@ function renderAnalysis(core, ref, { voicePending = false } = {}) {
     if (expected) {
       const d = compareSentences(expected, understood);
       d.words.forEach((w, i) => { if (w.status !== "ok") misheard.set(d.words.length === result.words.length ? i : w.word.toLowerCase(), w.heard); });
-      listener = `<h2>Ce qu'un auditeur comprendrait</h2><p class="heard">« ${esc(understood || "…")} »</p>` +
+      listener = `<p class="rlabel">Ce qu'un auditeur comprendrait</p><p class="heard">« ${esc(understood || "…")} »</p>` +
         `<ul class="notes">${d.words.filter((w) => w.status !== "ok").map((w) => `<li><span><b>${esc(w.word)}</b> : ${w.status === "missing" ? "pas compris" : `compris « ${esc(w.heard)} »`}.</span><button data-say="${esc(w.word)}">🔊</button></li>`).join("") || "<li>Tous les mots ont été compris.</li>"}</ul>`;
-    } else {
-      listener = phrase ? `<p class="legend">Si ce n'est pas ce que tu voulais dire, c'est que ces mots-là n'étaient pas compréhensibles. <button id="fixText">Corriger le texte</button></p>`
-        : `<h2>Ce que j'ai compris</h2><p class="heard">« ${esc(understood)} »</p><p class="legend">L'analyse porte sur cette phrase. Si ce n'est pas ce que tu as dit, c'est que ces mots-là n'étaient pas compréhensibles : <button id="fixText">corriger le texte</button></p>`;
+    } else if (!phrase) {
+      listener = `<p class="rlabel">Ce que j'ai compris</p><p class="heard">« ${esc(understood)} »</p><p class="legend">L'analyse porte sur cette phrase. Si ce n'est pas ce que tu as dit, c'est que ces mots-là n'étaient pas compréhensibles : <button id="fixText">corriger le texte</button></p>`;
     }
   }
   const cmp = ref ? compareProsody(result.prosody, ref.prosody) : null;
@@ -838,16 +989,17 @@ function renderAnalysis(core, ref, { voicePending = false } = {}) {
     core.save({ analysis: { ...result, comparison: { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
   }
 
-  const o = result.overall, pct = Math.round(o.match * 100), note = o.score !== undefined ? Math.round(o.score * 100) / 10 : null;
+  const o = result.overall, sim = Math.round(o.match * 100), note = o.score !== undefined ? Math.round(o.score * 100) / 10 : null;
   const gone = o.verdict === "silence" || o.verdict === "wrong";
   const banner = {
     silence: `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>`,
-    wrong: `<p class="verdict bad">Ça ne ressemble pas à la phrase attendue (ressemblance ${pct} %). Je ne note pas le détail.</p>`,
-    rough: `<p class="verdict warn">Phrase à peine reconnaissable (ressemblance ${pct} %). Plusieurs mots manquent ou sont déformés.</p>`,
-    ok: `<p class="verdict ${note !== null && note < 6.5 ? "warn" : "good"}">Phrase reconnue, ressemblance des sons ${pct} %.</p>`,
+    wrong: `<p class="verdict bad">Ça ne ressemble pas à la phrase attendue (ressemblance ${sim} %). Je ne note pas le détail.</p>`,
+    rough: `<p class="verdict warn">Phrase à peine reconnaissable (ressemblance ${sim} %). Plusieurs mots manquent ou sont déformés.</p>`,
+    ok: `<p class="verdict ${note !== null && note < 6.5 ? "warn" : "good"}">Phrase reconnue, ressemblance des sons ${sim} %.</p>`,
   }[o.verdict];
+  if (gone) return banner + listener;
   const known = result.words.filter((w) => w.known);
-  const flags = cmp && !gone ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
+  const flags = cmp ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
   // A word is red when the trained scorer is confident it is bad, or when the listener test understood another word.
   // The rule-based clues alone only make it orange.
   const scored = result.overall.score !== undefined;
@@ -856,64 +1008,53 @@ function renderAnalysis(core, ref, { voicePending = false } = {}) {
     if ((scored && w.score < 0.78) || w.grade.level !== "ok" || w.issues.length || w.grade.addedH) return "orange";
     return "ok";
   };
-  const line = result.words.map((w, wi) => {
-    if (!w.known) return `<span class="w">${esc(w.word)}</span>`;
-    const cls = wordLevel(w, wi) === "red" ? "wrong" : wordLevel(w, wi) === "orange" ? "missing" : "ok";
-    return `<span class="w ${cls}">${esc(w.word)}</span>`;
-  }).join(" ");
+  const levels = result.words.map((w, wi) => (w.known ? wordLevel(w, wi) : null));
+  const line = result.words.map((w, wi) => (w.known ? `<span class="w ${levels[wi] === "red" ? "wrong" : levels[wi] === "orange" ? "missing" : "ok"}">${esc(w.word)}</span>` : `<span class="w">${esc(w.word)}</span>`)).join(" ");
   // Phonetics: expected on top, what was heard below, word by word.
   const pho = known.map((w) => phonetics(w.grade.ops, w.phones.map((p) => p.gop)));
   const phoTable = `<div class="pho">` + known.map((w, i) => `<span class="pw"><span class="po">${esc(w.word)}</span><span class="pe">${esc(pho[i].want)}</span><span class="ps">${pho[i].said.map((x) => `<i class="${x.k}">${esc(x.t)}</i>`).join("") || "–"}</span></span>`).join("") + `</div>` +
     `<p class="legend">Ligne 1 : le mot. Ligne 2 : la phonétique attendue. Ligne 3 : ce que j'ai entendu (<i class="pk wrong">rouge</i> = autre son, <i class="pk close">orange</i> = son voisin, <i class="pk missing">barré</i> = manquant, gris = non prononcé mais admis, <i class="pk extra">+</i> = en trop).</p>`;
-  const fixNotes = gone ? [] : known.flatMap((w, i) => pho[i].fixes.map((f) =>
+  const fixNotes = known.flatMap((w, i) => pho[i].fixes.map((f) =>
     `<li><span><b>${esc(w.word)}</b> : attendu /${esc(f.want)}/, ${f.got ? `entendu /${esc(f.got)}/` : "pas entendu"}.${f.tip ? `<br><small>${esc(f.tip[0].toUpperCase() + f.tip.slice(1))}.</small>` : ""}</span><button data-say="${esc(w.word)}">🔊</button></li>`));
   const say = (w) => `<button data-say="${esc(w.word)}">🔊</button>`;
-  const soundNotes = gone ? [] : known.flatMap((w) => {
-    const out = [], g = w.grade;
-    if (wordLevel(w, result.words.indexOf(w)) !== "ok" && (g.level !== "ok" || (scored && w.score < 0.78))) out.push(`<li><span><b>${esc(w.word)}</b> : ${g.missing || !g.heard.length ? "je ne l'ai pas entendu" : `j'ai entendu « ${esc(spell(g.heard))} »`}.<br><small>Attendu : ${esc(spell(w.phones.map((p) => p.phone)))}</small></span>${say(w)}</li>`);
-    if (g.addedH) out.push(`<li><span><b>${esc(w.word)}</b> : un « h » en trop devant la voyelle.<br><small>Attaque directement la voyelle, sans souffle.</small></span>${say(w)}</li>`);
+  const soundNotes = known.flatMap((w) => {
+    const out = [], gr = w.grade;
+    if (wordLevel(w, result.words.indexOf(w)) !== "ok" && (gr.level !== "ok" || (scored && w.score < 0.78))) out.push(`<li><span><b>${esc(w.word)}</b> : ${gr.missing || !gr.heard.length ? "je ne l'ai pas entendu" : `j'ai entendu « ${esc(spell(gr.heard))} »`}.<br><small>Attendu : ${esc(spell(w.phones.map((p) => p.phone)))}</small></span>${say(w)}</li>`);
+    if (gr.addedH) out.push(`<li><span><b>${esc(w.word)}</b> : un « h » en trop devant la voyelle.<br><small>Attaque directement la voyelle, sans souffle.</small></span>${say(w)}</li>`);
     for (const i of w.issues) out.push(`<li><span><b>${esc(w.word)}</b> : ${esc(i.label)}.<br><small>${esc(i.tip)}</small></span>${say(w)}</li>`);
     return out;
   });
-  const wordNotes = (fl) => known.map((w, i) => ({ w, f: fl[i] })).filter((x) => x.f).map((x) => `<li><span><b>${esc(x.w.word)}</b> : ${esc(x.f.text)}.</span></li>`);
-  const melodyNotes = wordNotes(flags);
-  // Stress notes: one per alert, naming the syllables when the rhythm line has them; then the whole sentence.
-  const stressNotes = !stress ? [] : known.map((w, i) => ({ w, i, f: stress.flags[i] })).filter((x) => x.f).map(({ w, i, f }) => {
-    const chunks = stress.rhythmWords[i].split("·").map((c) => c.split(":")[0]), n = stress.syllables.filter((s) => s.wi === i).length;
-    const text = f.kind === "syllable" && chunks.length === n ? `tu appuies sur « ${chunks[f.said]} », l'appui va sur « ${chunks[f.vi]} »` : f.text;
-    return `<li><span><b>${esc(w.word)}</b> : ${esc(text)}.</span><button data-say="${esc(w.word)}">🔊</button></li>`;
-  });
-  if (stress?.flat) stressNotes.push("<li>Tes syllabes se ressemblent trop en force : exagère les grosses (plus fort et plus long) et avale les grises.</li>");
-  if (stress && !stressNotes.length) stressNotes.push(stress.corr !== null && stress.corr > 0.3 ? "<li>Tu appuies sur les bonnes syllabes.</li>" : "<li>Pas d'erreur nette, mais tes appuis suivent peu ceux attendus : compare les deux lignes.</li>");
-  let markIndex = 0;
-  const stressMarks = stress ? result.words.map((w) => (w.known ? stress.flags[markIndex++] : null)) : [];
+  const melodyNotes = known.map((w, i) => ({ w, f: flags[i] })).filter((x) => x.f).map((x) => `<li><span><b>${esc(x.w.word)}</b> : ${esc(x.f.text)}.</span></li>`);
   const p = result.prosody;
-  const fr = (x) => x.toFixed(1).replace(".", ",");
   const accent = new Map();
   for (const w of known) for (const label of [...w.issues.map((i) => i.label), ...(w.grade.addedH ? ["h en trop"] : [])]) accent.set(label, [...(accent.get(label) || []), w.word]);
+  // 1. Force of the words, first: it is what the learner works on.
+  const force = stress && core.force ? section("force", "Force des mots", forceHtml(core)) : section("force", "Force des mots", `<p class="hint">Phrase trop courte pour mesurer la force des syllabes.</p>`);
+  // 2. Global score, folded to one line when wanted.
   let globalHtml = "";
   if (g) {
     const parts = Object.entries(g.parts);
     // the part whose progress would bring the most points to the global score
     const first = parts.map(([n, x]) => ({ n, x, gain: (g.weights[n] || 0) * (10 - x.score) })).sort((a, b) => b.gain - a.gain)[0];
-    globalHtml = `<h2>Note globale</h2><div class="global"><div class="gtotal">${fr(g.total)}<small> / 10</small></div>` +
-      `<div class="gparts">${parts.map(([n, x]) => `<span class="gp ${x.score < 6 ? "low" : x.score < 7.5 ? "mid" : "high"}">${PART_NAMES[n]} <b>${fr(x.score)}</b></span>`).join("")}</div>` +
+    globalHtml = section("global", `Note globale <b class="gnum">${fr1(g.total)}</b> / 10`,
+      `<div class="gparts">${parts.map(([n, x]) => `<span class="gp ${x.score < 6 ? "low" : x.score < 7.5 ? "mid" : "high"}">${PART_NAMES[n]} <b>${fr1(x.score)}</b></span>`).join("")}</div>` +
       `<p class="gwhy">À travailler en premier : <b>${PART_NAMES[first.n].toLowerCase()}</b>${first.x.reason ? `, ${esc(first.x.reason)}` : ""}.</p>` +
-      (accent.size ? `<p class="legend">Accent français repéré, pas compté dans la note : ${[...accent].map(([label, ws]) => `${esc(label)} (${esc([...new Set(ws)].join(", "))})`).join(" ; ")}.</p>` : "") + `</div>`;
+      (accent.size ? `<p class="legend">Accent français repéré, pas compté dans la note : ${[...accent].map(([label, ws]) => `${esc(label)} (${esc([...new Set(ws)].join(", "))})`).join(" ; ")}.</p>` : "") +
+      `<p class="legend">La note imite celle d'un examinateur (7 et plus : bien compris malgré l'accent). Un mot compris de travers et une parole hachée coûtent des points.</p>`);
   }
-  const html = globalHtml +
-    `<h2>Sons</h2>${banner}<p class="target small">${line}</p>` + listener +
-    (gone ? "" : `<h2>Phonétique</h2>` + phoTable + `<ul class="notes">${fixNotes.join("") || "<li>Aucun son à corriger repéré.</li>"}</ul>` +
-      `<h2>Mots à revoir</h2><ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les mots.</li>"}</ul>` +
-      `<p class="legend">Rouge : mot jugé mauvais par le correcteur ou compris de travers. Orange : mot douteux ou erreur typique. La note sur 10 imite celle d'un examinateur (7 et plus : bien compris malgré l'accent).</p>`) +
-    `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(rhythm) +
-    (stress ? `<p class="rlabel">Toi (mesuré syllabe par syllabe)</p>` + rhythmLine(doneRhythm(result.words, stress), stressMarks) : "") + LEGEND +
-    (stress ? `<ul class="notes">${stressNotes.join("")}</ul>` : "") +
-    (gone ? "" : `<h2>Intonation</h2>` + (voicePending ? working("Je prépare la voix modèle pour comparer ta mélodie…") : "") + (p ? contourSvg(p, ref?.prosody) +
-      `<p class="legend">Ce graphique montre la hauteur de ta voix (grave en bas, aigu en haut), pas sa force. Un écart sur un petit mot ne compte pas : regarde surtout si ta voix monte et descend aux mêmes endroits que le modèle sur les mots importants.</p>` +
-      `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
-      `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`));
-  return html;
+  // 3. Melody, compared with the model voice.
+  const melody = section("melody", "Intonation (mélodie)", (voicePending ? working("Je prépare la voix modèle pour comparer ta mélodie…") : "") + (p ? contourSvg(p, ref?.prosody) +
+    `<p class="legend">Hauteur de ta voix (grave en bas, aigu en haut), pas sa force. Un écart sur un petit mot ne compte pas : regarde si ta voix monte et descend aux mêmes endroits que le modèle sur les mots importants.</p>` +
+    `<p class="heard">Amplitude de ta mélodie : ${fr1(p.rangeSt)} demi-tons${ref ? ` (voix modèle : ${fr1(ref.prosody.rangeSt)})` : ""}.</p>` +
+    `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`));
+  // 4. Sounds: the coloured sentence and what a listener understood, the phonetics folded.
+  const toFix = levels.filter((l) => l === "red" || l === "orange").length;
+  const sounds = section("sounds", `Sons${toFix ? ` : ${toFix} mot${toFix > 1 ? "s" : ""} à revoir` : " : rien à signaler"}`,
+    banner + `<p class="target small">${line}</p>` + listener +
+    `<ul class="notes">${soundNotes.join("") || "<li>Rien d'anormal repéré sur les mots.</li>"}</ul>` +
+    `<p class="legend">Rouge : mot jugé mauvais par le correcteur ou compris de travers. Orange : mot douteux ou erreur typique.</p>` +
+    section("phonetics", "Phonétique détaillée", phoTable + `<ul class="notes">${fixNotes.join("") || "<li>Aucun son à corriger repéré.</li>"}</ul>`, false));
+  return force + globalHtml + melody + sounds;
 }
 $("deep").addEventListener("click", (e) => {
   const say = e.target.closest("button[data-say]");
@@ -921,12 +1062,14 @@ $("deep").addEventListener("click", (e) => {
   if (e.target.id === "fixText" && lastAnalysed) return askWhatWasSaid(lastAnalysed, false);
   const ph = e.target.closest("button[data-ph]");
   if (ph && freeTake) return showPhrase(freeTake, Number(ph.dataset.ph));
-  if (freeTake && ["phMe", "phModel", "phSlow"].includes(e.target.id)) {
+  if (freeTake && ["phMe", "phModel", "phSlow", "phTrain", "phFix"].includes(e.target.id)) {
     const p = freeTake.phrases[freeTake.current];
     if (!p) return;
     if (e.target.id === "phMe") return play(URL.createObjectURL(wavBlob(p.pcm, 16000)));
-    if (p.text) return listen(e.target.id === "phSlow" ? 0.7 : 1, p.text);
-    return;
+    if (e.target.id === "phFix") return askWhatWasSaid({ id: freeTake.id, audio: freeTake.audio, pcm: p.pcm, phrase: { take: freeTake, i: p.i } }, false);
+    if (!p.text) return;
+    if (e.target.id === "phTrain") return trainOn(p.text);
+    return listen(e.target.id === "phSlow" ? 0.7 : 1, p.text);
   }
   const b = e.target.closest("button[data-fb]");
   if (!b) return;
@@ -934,6 +1077,8 @@ $("deep").addEventListener("click", (e) => {
   if (id) updateUtterance(id, { feedback: b.dataset.fb, feedbackNote: $("fbNote")?.value.trim() || "" });
   b.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("chosen", x === b));
 });
+// folded or unfolded parts of the result stay so from one sentence to the next
+$("deep").addEventListener("toggle", (e) => { const d = e.target; if (d.dataset?.sec) store.set("sec_" + d.dataset.sec, d.open); }, true);
 $("deep").addEventListener("change", (e) => {
   if (e.target.id !== "fbNote") return;
   const id = Number($("deep").querySelector(".feedback")?.dataset.id);
