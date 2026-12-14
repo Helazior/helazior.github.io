@@ -1,10 +1,10 @@
 import { compareSentences } from "./diff.js";
 import { SENTENCES, PROMPTS, slug, guessRhythm, loadStress, stressPattern } from "./sentences.js";
 import { saveUtterance, updateUtterance, allUtterances, countUtterances, clearUtterances, exportZip } from "./data.js";
-import { loadDetector, decodeTo16k, analyse } from "./engine/neural.js";
-import { loadTts, synthesize, wavBlob, VOICE } from "./engine/tts.js";
+import { decodeTo16k } from "./engine/neural.js";
+import { wavBlob, VOICE } from "./engine/tts.js";
 import { splitPhrases } from "./engine/segment.js";
-import { loadAsr, transcribe } from "./engine/asr.js";
+import { engine } from "./engine/client.js";
 import { compareProsody } from "./engine/pitch.js";
 import { recurringPatterns } from "./engine/align.js";
 import { spell, phonetics } from "./engine/hear.js";
@@ -12,7 +12,7 @@ import { analyseStress } from "./engine/stress.js";
 import { measure, globalScore, PART_NAMES } from "./engine/global.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.9.0";
+const APP_VERSION = "0.9.1";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -86,20 +86,21 @@ $("clearWords").addEventListener("click", () => { store.set("words", {}); render
 // ---------- Training ----------
 let sentenceIndex = store.get("sentenceIndex", 0) % SENTENCES.length;
 let target = SENTENCES[sentenceIndex];
-let freeMode = false;
+let freeMode = store.get("mode", "free") !== "read";   // free speech first
 let promptIndex = store.get("promptIndex", 0) % PROMPTS.length;
 function showTarget() {
   $("modeRead").classList.toggle("active", !freeMode);
   $("modeFree").classList.toggle("active", freeMode);
   $("listen").hidden = $("slow").hidden = $("customBox").hidden = freeMode;
   $("next").textContent = freeMode ? "Sujet suivant" : "Phrase suivante";
-  $("focus").textContent = freeMode ? "Parle librement en anglais, 20 à 30 secondes, comme dans une vraie conversation." : target.focus ? "On travaille : " + target.focus : "";
+  $("focus").textContent = freeMode ? "Parle librement en anglais, comme dans une vraie conversation. J'analyse chaque phrase dès que tu fais une pause." : target.focus ? "On travaille : " + target.focus : "";
   $("target").textContent = freeMode ? PROMPTS[promptIndex] : target.text;
   $("trainResult").innerHTML = "";
   $("deep").innerHTML = "";
+  freeTake = null;
 }
-$("modeRead").addEventListener("click", () => { freeMode = false; showTarget(); });
-$("modeFree").addEventListener("click", () => { freeMode = true; showTarget(); });
+$("modeRead").addEventListener("click", () => { freeMode = false; store.set("mode", "read"); showTarget(); });
+$("modeFree").addEventListener("click", () => { freeMode = true; store.set("mode", "free"); showTarget(); });
 // Model voice: the British reference of the sentence (stored in refs/, or generated on the device for any other
 // sentence once the detector is on), else the device voice.
 const player = new Audio();
@@ -268,27 +269,53 @@ async function startTurn() {
       t.recorder = new MediaRecorder(t.stream);
       t.recorder.ondataavailable = (e) => e.data.size && t.chunks.push(e.data);
       t.recorder.start();
-      startMeter(t);
+      startAudio(t, mode === "free" && detectorWanted());
     } catch { t.recorder = null; }
   }
   if (dictationAllowed()) startRecognition(t);
   if (!t.recorder && !t.recognising) { turn = null; return micUi(false, "Autorise le micro pour ce site dans le navigateur"); }
   t.startedAt = Date.now();
+  let ticks = 0;
   t.timer = setInterval(() => {
     const s = Math.floor((Date.now() - t.startedAt) / 1000);
     $("micHint").textContent = `J'enregistre ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} · touche pour arrêter`;
+    if (t.live && ++ticks % 2 === 0) liveCut(t, false);   // twice a second: hand over the phrases already finished
     if (s >= MAX_SECONDS[t.mode]) stopTurn();
   }, 250);
 }
 
-// Live level, so that it is obvious the microphone hears something.
-function startMeter(t) {
+// The microphone's sound on the page: a live level, so that it is obvious the microphone hears something, and for
+// free speech the samples themselves (engine/capture.js), cut into phrases and analysed while the learner speaks.
+async function startAudio(t, live) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  let src = null;
+  if (live) {   // directly at the models' rate when the browser can resample the microphone itself
+    try { t.audioCtx = new Ctx({ sampleRate: 16000 }); src = t.audioCtx.createMediaStreamSource(t.stream); }
+    catch { try { t.audioCtx?.close(); } catch { /* not open */ } t.audioCtx = null; }
+  }
+  try { if (!t.audioCtx) { t.audioCtx = new Ctx(); src = t.audioCtx.createMediaStreamSource(t.stream); } } catch { return; }
+  startMeter(t, src);
+  if (!live || !t.audioCtx.audioWorklet) return;
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    t.audioCtx = new Ctx();
+    await t.audioCtx.audioWorklet.addModule(new URL("./engine/capture.js", import.meta.url));
+    if (turn !== t) return;
+    const node = new AudioWorkletNode(t.audioCtx, "capture"), mute = t.audioCtx.createGain();
+    mute.gain.value = 0;
+    src.connect(node); node.connect(mute); mute.connect(t.audioCtx.destination);
+    const L = (t.live = { rate: t.audioCtx.sampleRate, node, chunks: [], base: 0, length: 0, cut: 0, queue: Promise.resolve(), take: null });
+    node.port.onmessage = (e) => { L.chunks.push(e.data); L.length += e.data.length; };
+    if (t.audioCtx.state === "suspended") t.audioCtx.resume();
+    $("trainResult").innerHTML = "";
+    L.take = newTake();
+    L.take.recording = true;
+    renderTake(L.take);
+  } catch { t.live = null; }
+}
+function startMeter(t, src) {
+  try {
     const analyser = t.audioCtx.createAnalyser();
     analyser.fftSize = 1024;
-    t.audioCtx.createMediaStreamSource(t.stream).connect(analyser);
+    src.connect(analyser);
     const buf = new Float32Array(analyser.fftSize);
     $("meter").hidden = false;
     const draw = () => {
@@ -301,6 +328,35 @@ function startMeter(t) {
     };
     draw();
   } catch { /* the meter is a comfort, not a requirement */ }
+}
+// Hands over the phrases finished so far (followed by a pause), cut like splitPhrases() cuts a whole recording.
+// final: the recording is over, everything left goes.
+function liveCut(t, final) {
+  const L = t.live;
+  if (!L) return Promise.resolve();
+  return (L.queue = L.queue.then(async () => {
+    const avail = L.length - L.cut;
+    if (!final && avail < L.rate * 1.5) return;
+    const rest = new Float32Array(avail);
+    let pos = L.base, o = 0;
+    for (const c of L.chunks) {
+      const from = Math.max(0, L.cut - pos);
+      if (from < c.length) { rest.set(from ? c.subarray(from) : c, o); o += c.length - from; }
+      pos += c.length;
+    }
+    const parts = splitPhrases(rest, { sampleRate: L.rate }), dur = avail / L.rate, last = parts[parts.length - 1];
+    // the last phrase may still be going on, unless the recording is over or it is followed by a real pause
+    let n = final ? parts.length : parts.length - 1;
+    if (!final && last && dur - last.end >= 0.4 && last.end - last.start >= 1.5) n = parts.length;
+    for (let k = 0; k < n; k++) {
+      const seg = rest.slice(Math.round(parts[k].start * L.rate), Math.round(parts[k].end * L.rate));
+      addPhrase(L.take, L.cut / L.rate + parts[k].start, await to16k(seg, L.rate));
+    }
+    if (n > 0) {
+      L.cut += Math.round(parts[n - 1].end * L.rate);
+      while (L.chunks.length && L.base + L.chunks[0].length <= L.cut) { L.base += L.chunks[0].length; L.chunks.shift(); }
+    }
+  }).catch(() => {}));
 }
 
 function startRecognition(t) {
@@ -358,6 +414,13 @@ async function endTurn() {
     t.stream.getTracks().forEach((track) => track.stop());
     if (t.chunks.length) audio = new Blob(t.chunks, { type: t.recorder.mimeType });
   }
+  if (t.live) {   // the last tenth of a second still in the capture node
+    await new Promise((resolve) => {
+      t.live.node.port.onmessage = (e) => { t.live.chunks.push(e.data); t.live.length += e.data.length; resolve(); };
+      t.live.node.port.postMessage("flush");
+      setTimeout(resolve, 300);
+    });
+  }
   t.audioCtx?.close();
   const text = t.text.trim();
   if (!text && !audio) return micUi(false, "Je n'ai rien entendu, réessaie");
@@ -375,7 +438,7 @@ async function endTurn() {
     else addMessage("", "Enregistré, mais ce navigateur ne transcrit pas la voix ici. Écris ton message ci-dessous.");
     return;
   }
-  $("deep").innerHTML = "";
+  if (!t.live) $("deep").innerHTML = "";
   if (t.mode === "read" && text) gradeTraining(text);
   else $("trainResult").innerHTML = `<p class="score">Enregistré (${Math.round((Date.now() - t.startedAt) / 1000)} s).</p>` + (text ? `<p class="heard">La dictée a entendu : « ${esc(text)} »</p>` : "");
   if (audio) {
@@ -384,6 +447,20 @@ async function endTurn() {
     $("trainResult").insertAdjacentHTML("beforeend", `<div class="row"><button id="replay">▶ Me réécouter</button>${t.mode === "read" ? '<button id="replayModel">▶ Voix modèle</button>' : ""}</div>`);
     $("replay").addEventListener("click", () => { speechSynthesis?.cancel(); player.src = lastTake; player.playbackRate = 1; player.play(); });
     $("replayModel")?.addEventListener("click", () => listen(1));
+  }
+  // Free speech analysed live: the last phrases, then the model voice of the phrase on screen.
+  if (t.live) {
+    const take = t.live.take;
+    take.recording = false; take.id = id; take.audio = audio;
+    await liveCut(t, true);
+    persistTake(take);
+    if (freeTake === take) {
+      $("phFeedback").innerHTML = feedbackHtml(id);
+      renderTake(take);
+      const first = take.phrases.find((p) => p.state === "done") || visible(take)[0];
+      if (take.current >= 0 || first) showPhrase(take, take.current >= 0 ? take.current : first.i);
+    }
+    return;
   }
   // Sound-by-sound analysis: on the expected sentence when reading, on what was understood otherwise.
   const said = t.mode === "read" ? t.expected : text;
@@ -400,14 +477,14 @@ function askWhatWasSaid(ctx = lastAnalysed, failed = true) {
     const said = $("saidText").value.trim();
     if (!said) return;
     if (ctx.phrase) {
-      const { take, i } = ctx.phrase;
-      take.phrases[i].text = said; take.phrases[i].typed = true; take.results[i] = null;
-      take.box.querySelector(`[data-ph="${i}"] .pht`).textContent = said;
+      const { take, i } = ctx.phrase, p = take.phrases[i];
+      Object.assign(p, { text: said, typed: true, core: null, ref: undefined, refJob: null, job: null, state: "heard" });
+      runPhrase(take, p);
       return showPhrase(take, i);
     }
     if (ctx.id) updateUtterance(ctx.id, { typed: said });
-    box.innerHTML = `<p class="hint">Analyse des sons et de l'intonation…</p>`;
-    const out = await serial(() => analyseSentence({ id: ctx.id, pcm: ctx.pcm, text: said, understood: null, save: (f) => ctx.id && updateUtterance(ctx.id, f) }));
+    box.innerHTML = working("J'analyse les sons et l'intonation…");
+    const out = await analyseSentence({ pcm: ctx.pcm, text: said, understood: null, save: (f) => ctx.id && updateUtterance(ctx.id, f) });
     box.innerHTML = out.html + feedbackHtml(ctx.id);
   });
 }
@@ -441,12 +518,19 @@ refreshDataCount();
 
 // ---------- Detector (sounds and intonation) ----------
 const detectorWanted = () => store.get("detector", false);
-function detectorStatus(text) { $("detectorStatus").textContent = text; }
+const loading = {};   // latest message of each model being loaded
+function detectorStatus(text, who = "") {
+  loading[who] = text;
+  $("detectorStatus").textContent = Object.values(loading).filter(Boolean).join(" · ");
+}
 async function enableDetector() {
   store.set("detector", true);
   $("enableDetector").hidden = true;
-  try { await loadDetector(detectorStatus); await loadAsr(detectorStatus).catch(() => {}); detectorStatus("Détecteur prêt."); }
-  catch (e) { store.set("detector", false); $("enableDetector").hidden = false; detectorStatus("Échec du chargement : " + (e?.message || e)); }
+  try {
+    // the phoneme model and the speech recogniser load side by side, each in its own background worker
+    await Promise.all([engine.loadDetector((m) => detectorStatus(m, "lab")), engine.loadAsr((m) => detectorStatus(m, "asr")).catch(() => {})]);
+    detectorStatus("", "lab"); detectorStatus("", "asr"); detectorStatus("Détecteur prêt.");
+  } catch (e) { store.set("detector", false); $("enableDetector").hidden = false; detectorStatus("Échec du chargement : " + (e?.message || e)); }
 }
 $("enableDetector").addEventListener("click", enableDetector);
 if (detectorWanted()) enableDetector();
@@ -519,22 +603,38 @@ function contourSvg(user, ref) {
 const currentRhythm = (text) => SENTENCES.find((x) => x.text === text)?.rhythm || guessRhythm(text);
 
 let lastAnalysed = null;   // { id, audio, pcm, phrase? }: what "corriger le texte" re-analyses
-// The models cannot run two analyses at once: every analysis waits for the previous one.
-let queue = Promise.resolve();
-const serial = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
+
+// "Working" block: animated dots, what is being done, and a progress bar (frac 0..1, or null when unknown).
+function working(text, frac = null) {
+  const width = frac === null ? "" : ` style="width:${Math.round(Math.max(0.04, Math.min(1, frac)) * 100)}%"`;
+  return `<div class="work"><p><span class="dots"><i></i><i></i><i></i></span><span>${esc(text)}</span></p><div class="bar${frac === null ? " indet" : ""}"><span${width}></span></div></div>`;
+}
+const DOTS = `<span class="dots"><i></i><i></i><i></i></span>`;
+const fr1 = (x) => x.toFixed(1).replace(".", ",");
+
+// Any samples -> 16 kHz (the models' rate).
+async function to16k(pcm, rate) {
+  if (rate === 16000) return pcm;
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil((pcm.length * 16000) / rate)), 16000);
+  const buf = off.createBuffer(1, pcm.length, rate);
+  buf.copyToChannel(pcm, 0);
+  const src = off.createBufferSource();
+  src.buffer = buf; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
 
 // Model voice of a sentence, with its melody measured like the learner's: the stored reference (refs/) for the
-// prepared sentences, otherwise generated on the device (engine/tts.js). { url, ref } or an error.
+// prepared sentences, otherwise generated on the device (engine/tts.js, in the background worker). { url, ref }.
 const voices = new Map();
 function modelVoice(text, onStatus = () => {}) {
   if (!voices.has(text)) voices.set(text, (async () => {
     if (hasRef(text)) { try { const r = await fetch(`refs/${slug(text)}.json`); if (r.ok) return { url: `refs/${slug(text)}.mp3`, ref: await r.json() }; } catch { /* generate it */ } }
-    await loadTts(onStatus);
+    await engine.loadTts(onStatus);
     onStatus("Génération de la voix modèle…");
-    const { samples, sampleRate } = await synthesize(text);
-    const blob = wavBlob(samples, sampleRate), res = await analyse(await decodeTo16k(blob), text);
+    const { samples, sampleRate } = await engine.synthesize(text);
+    const res = await engine.analyse(await to16k(samples, sampleRate), text);
     onStatus("");
-    return { url: URL.createObjectURL(blob), ref: res.error ? null : { voice: VOICE.name, prosody: res.prosody } };
+    return { url: URL.createObjectURL(wavBlob(samples, sampleRate)), ref: res.error ? null : { voice: VOICE.name, prosody: res.prosody } };
   })().catch((e) => { voices.delete(text); throw e; }));
   return voices.get(text);
 }
@@ -542,94 +642,182 @@ function modelVoice(text, onStatus = () => {}) {
 const feedbackHtml = (id) => `<div class="row feedback" data-id="${id ?? ""}"><span class="hint">Ce diagnostic te paraît :</span><button data-fb="juste">Juste</button><button data-fb="faux">Faux</button><button data-fb="mitige">Mitigé</button></div>` +
   `<input id="fbNote" placeholder="Remarque facultative (ex. : j'ai fait exprès de dire « zis »)" autocomplete="off">`;
 
+// Read mode (and free speech recorded without live capture): the whole recording.
 async function deepAnalyse(id, audio, text, expected, { free = false } = {}) {
   const box = $("deep");
   if (!detectorWanted()) { box.innerHTML = ""; return; }
-  box.innerHTML = `<p class="hint">Analyse des sons et de l'intonation…</p>`;
+  box.innerHTML = working("Je prépare l'analyse…", 0.05);
   freeTake = null;
   let pcm;
-  try { await loadDetector(detectorStatus); pcm = await decodeTo16k(audio); }
+  try { pcm = await decodeTo16k(audio); }
   catch (e) { box.innerHTML = `<p class="hint">Analyse impossible : ${esc(String(e?.message || e))}</p>`; return; }
   lastAnalysed = { id, audio, pcm };
   if (free) return freeSpeech(id, audio, pcm);
-  // What a listener would understand (speech recognition on the device). Also gives the text when none was given.
-  let understood = null, fromRecogniser = false;
-  try { understood = await transcribe(pcm); } catch { understood = null; }
+  // What a listener would understand (speech recognition worker), while the sounds are analysed (phoneme worker).
+  box.innerHTML = working("J'écoute ce qu'un auditeur comprendrait et j'analyse les sons…", 0.3);
+  const heard = engine.transcribe(pcm).catch(() => null);
+  const early = text ? engine.analyse(pcm, text).catch((e) => ({ error: String(e?.message || e) })) : null;
+  const understood = await heard;
   if (id && understood !== null) updateUtterance(id, { understood });
+  let fromRecogniser = false;
   if (!text) {
     if (!understood || !/[a-z]/i.test(understood)) return askWhatWasSaid();
     text = understood; fromRecogniser = true;
   }
-  const out = await serial(() => analyseSentence({ id, pcm, text, expected, understood, fromRecogniser, save: (f) => id && updateUtterance(id, f), onStatus: (m) => { box.innerHTML = `<p class="hint">${esc(m || "Analyse des sons et de l'intonation…")}</p>`; } }));
-  box.innerHTML = out.html + feedbackHtml(id);
+  const core = await analyseCore({ pcm, text, expected, understood, fromRecogniser, save: (f) => id && updateUtterance(id, f), result: early ? await early : undefined });
+  let ref = null;
+  if (!core.error && !core.gone) {
+    box.innerHTML = working("Je compare à la voix modèle…", 0.8);
+    try { ref = (await modelVoice(expected || text, (m) => { if (m) box.innerHTML = working(m, 0.85); })).ref; } catch { ref = null; }
+  }
+  box.innerHTML = renderAnalysis(core, ref) + feedbackHtml(id);
 }
 
-// Free speech: cut into phrases at the pauses, each one recognised, then analysed exactly like a read sentence,
-// with the model voice saying what was understood. The phrase shown first is analysed first, the others follow.
+// ---------- Free speech, phrase by phrase ----------
+// A take is cut into phrases at the pauses: while recording (live), or afterwards. Each phrase is transcribed (speech
+// recognition worker), then analysed exactly like a read sentence (phoneme worker), in the background: the two
+// workers run side by side. The phrase on screen also gets its model voice, once the recording is over.
 let freeTake = null;
-async function freeSpeech(id, audio, pcm) {
-  const box = $("deep");
-  box.innerHTML = `<p class="hint">Je découpe ton enregistrement en phrases…</p>`;
-  const parts = splitPhrases(pcm), phrases = [];
-  for (const [i, p] of parts.entries()) {
-    box.innerHTML = `<p class="hint">Je transcris la phrase ${i + 1} sur ${parts.length}…</p>`;
-    const seg = pcm.slice(Math.round(p.start * 16000), Math.round(p.end * 16000));
-    let text = "";
-    try { text = (await transcribe(seg)) || ""; } catch { text = ""; }
-    if (/[a-z]/i.test(text)) phrases.push({ ...p, pcm: seg, text });
-  }
-  if (!phrases.length) return askWhatWasSaid();
-  if (id) updateUtterance(id, { understood: phrases.map((p) => p.text).join(" "), phrases: phrases.map(({ start, end, text }) => ({ start, end, text })) });
-  const take = (freeTake = { id, audio, phrases, results: [], marks: [], current: 0, box });
-  box.innerHTML = `<h2>Ce que tu as dit, phrase par phrase</h2>` +
-    `<p class="legend">Chaque phrase est analysée comme une phrase lue, sur ce que j'ai compris. Un mot compris de travers était donc mal prononcé. Touche une phrase pour voir son détail.</p>` +
-    `<p class="gsum" id="phSum"></p><div class="phrases">${phrases.map((p, i) => `<button class="ph" data-ph="${i}"><b>${i + 1}.</b> <span class="pht">${esc(p.text)}</span><span class="phs"></span></button>`).join("")}</div>` +
-    `<div class="row"><button id="phMe">▶ Ma phrase</button><button id="phModel">▶ Voix modèle</button><button id="phSlow">▶ Lentement</button></div>` +
-    `<div id="phraseDeep"></div>` + feedbackHtml(id);
-  showPhrase(take, 0);
-  for (;;) {   // the other phrases, in the background, to show their marks
-    const i = [take.current, ...take.phrases.keys()].find((k) => !take.results[k]);
-    if (i === undefined || freeTake !== take) break;
-    await phraseResult(take, i).catch(() => {});
-  }
+function newTake(id = null, audio = null) {
+  const take = (freeTake = { id, audio, phrases: [], marks: [], current: -1, recording: false, box: $("deep"), eta: null });
+  // the phrases before the one on screen, its detail, then the phrases after it
+  take.box.innerHTML = `<h2>Ce que tu as dit, phrase par phrase</h2><div id="phProg"></div><p class="gsum" id="phSum"></p>` +
+    `<p class="legend" id="phLegend" hidden>Chaque phrase est analysée comme une phrase lue, sur ce que j'ai compris : un mot compris de travers était donc mal prononcé. Touche une phrase pour voir son détail.</p>` +
+    `<div class="phrases" id="phChips"></div><div id="phDetail" hidden><div class="row" id="phBtns"><button id="phMe">▶ Ma phrase</button><button id="phModel">▶ Voix modèle</button><button id="phSlow">▶ Lentement</button></div>` +
+    `<div id="phraseDeep"></div></div><div class="phrases" id="phChips2"></div><div id="phFeedback"></div>`;
+  const tick = setInterval(() => (freeTake === take ? renderProgress(take) : clearInterval(tick)), 1000);
+  return take;
 }
-function phraseResult(take, i) {
-  const p = take.phrases[i];
-  return (take.results[i] ||= serial(() => analyseSentence({
-    id: take.id, pcm: p.pcm, text: p.text, understood: p.typed ? null : p.text, fromRecogniser: !p.typed, phrase: true,
-    save: (f) => { take.marks[i] = { ...take.marks[i], ...f }; if (take.id) updateUtterance(take.id, { phraseResults: take.marks.map((m, k) => ({ text: take.phrases[k].text, total: m?.global?.total ?? null, measures: m?.measures ?? null })) }); },
-    onStatus: (m) => { if (take.current === i && m) $("phraseDeep").innerHTML = `<p class="hint">${esc(m)}</p>`; },
-  })).then((out) => {
-    const chip = take.box.querySelector(`[data-ph="${i}"] .phs`);
-    if (chip) chip.textContent = out.total !== null ? out.total.toFixed(1).replace(".", ",") : "–";
-    const done = take.results.filter(Boolean).length === take.phrases.length;
-    if (done) Promise.all(take.results).then((rs) => {
-      const ts = rs.map((r) => r.total).filter((x) => x !== null);
-      if (ts.length && freeTake === take) $("phSum").textContent = `Note moyenne sur ${ts.length} phrase${ts.length > 1 ? "s" : ""} : ${(ts.reduce((a, b) => a + b, 0) / ts.length).toFixed(1).replace(".", ",")} / 10`;
-    });
-    return out;
-  }));
+const visible = (take) => take.phrases.filter((p) => p.state !== "empty");
+function addPhrase(take, start, pcm) {
+  const p = { i: take.phrases.length, start, end: start + pcm.length / 16000, pcm, text: null, state: "wait", core: null };
+  take.phrases.push(p);
+  renderTake(take);
+  runPhrase(take, p);
 }
-async function showPhrase(take, i) {
+function runPhrase(take, p) {
+  return (p.job ||= (async () => {
+    if (p.text === null) {
+      let text = "";
+      try { text = (await engine.transcribe(p.pcm)) || ""; } catch { text = ""; }
+      if (!/[a-z]/i.test(text)) { p.state = "empty"; return renderTake(take); }
+      p.text = text;
+    }
+    p.state = "heard"; renderTake(take);
+    p.core = await analyseCore({ pcm: p.pcm, text: p.text, understood: p.typed ? null : p.text, fromRecogniser: !p.typed, phrase: true,
+      save: (f) => { take.marks[p.i] = { ...take.marks[p.i], ...f }; persistTake(take); } });
+    p.state = "done"; renderTake(take);
+    if (freeTake === take && !take.recording && (take.current < 0 || take.current === p.i)) showPhrase(take, p.i);
+  })());
+}
+function persistTake(take) {
+  if (!take.id) return;
+  const ps = take.phrases.filter((p) => p.text);
+  updateUtterance(take.id, {
+    understood: ps.map((p) => p.text).join(" "), phrases: ps.map(({ start, end, text }) => ({ start, end, text })),
+    phraseResults: ps.map((p) => ({ text: p.text, total: take.marks[p.i]?.global?.total ?? null, measures: take.marks[p.i]?.measures ?? null })),
+  });
+}
+function renderTake(take) {
+  if (freeTake !== take || !$("phChips")) return;
+  const vis = visible(take);
+  const chip = (p, k) => `<button class="ph${take.current === p.i ? " active" : ""}${p.state === "done" ? "" : " busy"}" data-ph="${p.i}"><b>${k + 1}.</b> <span class="pht">${p.text ? esc(p.text) : "…"}</span>` +
+    `<span class="phs">${p.state === "done" ? (p.core.total !== null ? fr1(p.core.total) : "–") : DOTS}</span></button>`;
+  const cut = take.current < 0 ? vis.length : vis.findIndex((p) => p.i >= take.current) + 1 || vis.length;
+  $("phChips").innerHTML = vis.slice(0, cut).map((p, k) => chip(p, k)).join("");
+  $("phChips2").innerHTML = vis.slice(cut).map((p, k) => chip(p, cut + k)).join("");
+  $("phDetail").hidden = take.current < 0;
+  $("phLegend").hidden = !vis.length;
+  take.eta = estimate(take);
+  renderProgress(take);
+}
+// Seconds of work left, from the speed measured on this device (null before the first measurements).
+function estimate(take) {
+  const a = engine.speed("transcribe"), b = engine.speed("analyse");
+  if (a === null || b === null) return null;
+  const sec = (ps) => ps.reduce((x, p) => x + p.pcm.length / 16000, 0);
+  const waiting = take.phrases.filter((p) => p.state === "wait"), heard = take.phrases.filter((p) => p.state === "heard");
+  const last = waiting.length ? waiting[waiting.length - 1].pcm.length / 16000 : 0;
+  return { s: Math.max(waiting.length * a + last * b, (sec(waiting) + sec(heard)) * b) / 1000, at: performance.now() };
+}
+function renderProgress(take) {
+  const prog = $("phProg");
+  if (freeTake !== take || !prog) return;
+  const ps = take.phrases, ready = ps.filter((p) => p.state === "done").length, finished = ps.filter((p) => p.state === "done" || p.state === "empty").length;
+  if (take.recording) {
+    prog.innerHTML = working(ready ? `J'analyse pendant que tu parles : ${ready} phrase${ready > 1 ? "s" : ""} prête${ready > 1 ? "s" : ""}.` : ps.length ? "J'analyse ta première phrase pendant que tu continues…" : "J'analyserai chaque phrase dès que tu feras une pause.", null);
+    return;
+  }
+  if (finished < ps.length) {
+    const units = ps.reduce((a, p) => a + (p.state === "wait" ? 0 : p.state === "heard" ? 1 : 2), 0);
+    const left = take.eta && Math.max(1, Math.round(take.eta.s - (performance.now() - take.eta.at) / 1000));
+    prog.innerHTML = working(`Analyse : ${ready} phrase${ready > 1 ? "s" : ""} prête${ready > 1 ? "s" : ""} sur ${visible(take).length}${left ? ` · encore ${left < 60 ? `${left} s` : `${Math.round(left / 60)} min`} environ` : ""}`, units / (2 * ps.length));
+    return;
+  }
+  prog.innerHTML = "";
+  const ts = ps.map((p) => p.core?.total).filter((x) => typeof x === "number");
+  $("phSum").textContent = ts.length ? `Note moyenne sur ${ts.length} phrase${ts.length > 1 ? "s" : ""} : ${fr1(ts.reduce((a, b) => a + b, 0) / ts.length)} / 10` : "";
+  if (!visible(take).length) $("phraseDeep").innerHTML = `<p class="verdict bad">Je n'ai reconnu aucun mot. Parle un peu plus fort ou plus près du téléphone.</p>`;
+}
+function showPhrase(take, i) {
+  if (freeTake !== take) return;
   take.current = i;
-  lastAnalysed = { id: take.id, audio: take.audio, pcm: take.phrases[i].pcm, phrase: { take, i } };
-  take.box.querySelectorAll(".ph").forEach((b) => b.classList.toggle("active", Number(b.dataset.ph) === i));
-  $("phraseDeep").innerHTML = `<p class="hint">Analyse de la phrase ${i + 1}…</p>`;
-  const out = await phraseResult(take, i).catch((e) => ({ html: `<p class="hint">Analyse impossible : ${esc(String(e?.message || e))}</p>` }));
-  if (freeTake === take && take.current === i) $("phraseDeep").innerHTML = out.html;
+  const p = take.phrases[i];
+  lastAnalysed = { id: take.id, audio: take.audio, pcm: p.pcm, phrase: { take, i } };
+  renderTake(take);
+  const k = visible(take).indexOf(p) + 1, deep = $("phraseDeep");
+  if (!p.core) { deep.innerHTML = working(p.state === "wait" ? `Phrase ${k} : j'écoute ce que tu as dit…` : `Phrase ${k} : j'analyse les sons, la force et la mélodie…`, p.state === "wait" ? 0.25 : 0.6); return; }
+  const voice = !take.recording && !p.core.error && !p.core.gone;
+  deep.innerHTML = renderAnalysis(p.core, p.ref ?? null, { voicePending: voice && p.ref === undefined });
+  if (voice && p.ref === undefined && !p.refJob) {
+    p.refJob = modelVoice(p.text).then((v) => v.ref, () => null).then((ref) => {
+      p.ref = ref;
+      if (freeTake === take && take.current === i && p.core) $("phraseDeep").innerHTML = renderAnalysis(p.core, ref);
+    });
+  }
+}
+// Free speech recorded without live capture: cut, then everything in the background.
+function freeSpeech(id, audio, pcm) {
+  const take = newTake(id, audio);
+  const parts = splitPhrases(pcm);
+  for (const q of parts) addPhrase(take, q.start, pcm.slice(Math.round(q.start * 16000), Math.round(q.end * 16000)));
+  $("phFeedback").innerHTML = feedbackHtml(id);
+  renderTake(take);
 }
 
-// Analysis of one sentence: read, typed, or one phrase of free speech. Returns { html, total }.
-// save(fields) stores the results with the recording; onStatus(text) shows progress.
-async function analyseSentence({ id, pcm, text, expected = null, understood = null, fromRecogniser = false, phrase = false, save = () => {}, onStatus = () => {} }) {
-  let result, ref = null;
-  try { result = await analyse(pcm, text); } catch (e) { result = { error: String(e?.message || e) }; }
-  if (result.error) {
-    save({ analysis: result });
-    return { total: null, html: result.overall?.verdict === "silence" ? `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>` : `<p class="hint">Analyse impossible : ${esc(result.error)}</p>` };
-  }
-  // the model voice saying the same sentence, for the melody (generated on the device when not prepared)
-  if (result.overall.verdict !== "silence") { try { ref = (await modelVoice(expected || text, onStatus)).ref; } catch { ref = null; } }
+// ---------- Analysis of one sentence ----------
+// The heavy part (sounds in the phoneme worker, stress syllable by syllable, global score), without the model voice.
+// save(fields) stores the results with the recording. renderAnalysis() turns it into the page.
+async function analyseCore({ pcm, text, expected = null, understood = null, fromRecogniser = false, phrase = false, save = () => {}, result }) {
+  if (result === undefined) { try { result = await engine.analyse(pcm, text); } catch (e) { result = { error: String(e?.message || e) }; } }
+  const core = { pcm, text, expected, understood, fromRecogniser, phrase, save, result, total: null, error: !!result.error };
+  save({ analysis: result });
+  if (core.error) return core;
+  const o = result.overall;
+  core.gone = o.verdict === "silence" || o.verdict === "wrong";
+  // Stress of each syllable (engine/stress.js), then the global score: every measure combined with weights
+  // learned from examiners' marks (engine/global.js).
+  core.rhythm = currentRhythm(expected || text);
+  const stress = (core.stress = !core.gone && pcm ? analyseStress(pcm, result, core.rhythm, stressPattern) : null);
+  save({ stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100) } });
+  const values = !core.gone && pcm ? measure(result, pcm, { reference: expected || (fromRecogniser ? null : text), understood, rhythm: core.rhythm, stress }) : null;
+  const g = values ? globalScore(values) : null;
+  if (values) save({ measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
+  core.g = g; core.total = g ? g.total : null;
+  return core;
+}
+// Read with a typed text (askWhatWasSaid): analysis, model voice, page.
+async function analyseSentence(opts) {
+  const core = await analyseCore(opts);
+  let ref = null;
+  if (!core.error && !core.gone) { try { ref = (await modelVoice(opts.expected || opts.text, opts.onStatus || (() => {}))).ref; } catch { ref = null; } }
+  return { html: renderAnalysis(core, ref), total: core.total };
+}
+
+// The page of one analysed sentence. ref: the model voice's measures (null: none; voicePending: still coming).
+function renderAnalysis(core, ref, { voicePending = false } = {}) {
+  const { result, expected, understood, phrase, stress, g, rhythm } = core;
+  if (core.error) return result.overall?.verdict === "silence" ? `<p class="verdict bad">Je n'ai presque rien entendu. Vérifie le micro et parle plus près du téléphone.</p>` : `<p class="hint">Analyse impossible : ${esc(result.error)}</p>`;
   // Listener test: which expected words were understood as something else?
   let listener = "";
   const misheard = new Map();
@@ -645,7 +833,10 @@ async function analyseSentence({ id, pcm, text, expected = null, understood = nu
     }
   }
   const cmp = ref ? compareProsody(result.prosody, ref.prosody) : null;
-  save({ analysis: { ...result, comparison: cmp && { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: ref && { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
+  if (cmp && !core.savedRef) {
+    core.savedRef = true;
+    core.save({ analysis: { ...result, comparison: { rangeRatio: cmp.rangeRatio, similarity: cmp.similarity, notes: cmp.notes, flags: cmp.words.map((w) => w.flag) }, reference: { voice: ref.voice, rangeSt: ref.prosody.rangeSt } } });
+  }
 
   const o = result.overall, pct = Math.round(o.match * 100), note = o.score !== undefined ? Math.round(o.score * 100) / 10 : null;
   const gone = o.verdict === "silence" || o.verdict === "wrong";
@@ -655,14 +846,6 @@ async function analyseSentence({ id, pcm, text, expected = null, understood = nu
     rough: `<p class="verdict warn">Phrase à peine reconnaissable (ressemblance ${pct} %). Plusieurs mots manquent ou sont déformés.</p>`,
     ok: `<p class="verdict ${note !== null && note < 6.5 ? "warn" : "good"}">Phrase reconnue, ressemblance des sons ${pct} %.</p>`,
   }[o.verdict];
-  // Stress of each syllable (engine/stress.js), then the global score: every measure combined with weights
-  // learned from examiners' marks (engine/global.js).
-  const rhythm = currentRhythm(expected || text);
-  const stress = !gone && pcm ? analyseStress(pcm, result, rhythm, stressPattern) : null;
-  save({ stress: stress && { corr: stress.corr, spread: stress.spread, flat: stress.flat, flags: stress.flags, levels: stress.syllables.map((s) => s.level), prom: stress.syllables.map((s) => Math.round(s.prom * 100) / 100) } });
-  const values = !gone && pcm ? measure(result, pcm, { reference: expected || (fromRecogniser ? null : text), understood, rhythm, stress }) : null;
-  const g = values ? globalScore(values) : null;
-  if (values) save({ measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
   const known = result.words.filter((w) => w.known);
   const flags = cmp && !gone ? cmp.words.map((w) => (w.flag?.kind === "raise" ? w.flag : null)) : [];
   // A word is red when the trained scorer is confident it is bad, or when the listener test understood another word.
@@ -726,11 +909,11 @@ async function analyseSentence({ id, pcm, text, expected = null, understood = nu
     `<h2>Rythme</h2><p class="rlabel">Attendu</p>` + rhythmLine(rhythm) +
     (stress ? `<p class="rlabel">Toi (mesuré syllabe par syllabe)</p>` + rhythmLine(doneRhythm(result.words, stress), stressMarks) : "") + LEGEND +
     (stress ? `<ul class="notes">${stressNotes.join("")}</ul>` : "") +
-    (gone ? "" : `<h2>Intonation</h2>` + (p ? contourSvg(p, ref?.prosody) +
+    (gone ? "" : `<h2>Intonation</h2>` + (voicePending ? working("Je prépare la voix modèle pour comparer ta mélodie…") : "") + (p ? contourSvg(p, ref?.prosody) +
       `<p class="legend">Ce graphique montre la hauteur de ta voix (grave en bas, aigu en haut), pas sa force. Un écart sur un petit mot ne compte pas : regarde surtout si ta voix monte et descend aux mêmes endroits que le modèle sur les mots importants.</p>` +
       `<p class="heard">Amplitude de ta mélodie : ${p.rangeSt.toFixed(1)} demi-tons${ref ? ` (voix modèle : ${ref.prosody.rangeSt.toFixed(1)})` : ""}.</p>` +
       `<ul class="notes">${[...(cmp?.notes || []).map((n) => `<li><span>${esc(n.text)}</span></li>`), ...melodyNotes].join("")}</ul>` : `<p class="hint">Pas assez de voix pour mesurer la mélodie.</p>`));
-  return { html, total: g ? g.total : null };
+  return html;
 }
 $("deep").addEventListener("click", (e) => {
   const say = e.target.closest("button[data-say]");
@@ -740,8 +923,10 @@ $("deep").addEventListener("click", (e) => {
   if (ph && freeTake) return showPhrase(freeTake, Number(ph.dataset.ph));
   if (freeTake && ["phMe", "phModel", "phSlow"].includes(e.target.id)) {
     const p = freeTake.phrases[freeTake.current];
+    if (!p) return;
     if (e.target.id === "phMe") return play(URL.createObjectURL(wavBlob(p.pcm, 16000)));
-    return listen(e.target.id === "phSlow" ? 0.7 : 1, p.text);
+    if (p.text) return listen(e.target.id === "phSlow" ? 0.7 : 1, p.text);
+    return;
   }
   const b = e.target.closest("button[data-fb]");
   if (!b) return;
