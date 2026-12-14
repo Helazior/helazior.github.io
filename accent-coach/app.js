@@ -11,9 +11,10 @@ import { analyseStress } from "./engine/stress.js";
 import { measure, globalScore, PART_NAMES } from "./engine/global.js";
 import { forceSummary, forceTotals, forceRecord, FORCE_NATIVE } from "./engine/force.js";
 import { sentencesOf, computeStats, stressAlertsOf, NATIVE } from "./stats.js";
+import { newSessionId, sessionFromLocation, sessionSummary } from "./sessions.js";
 
 // Shown in the header so that a stale cached copy is easy to spot. Keep in step with index.html (?v=).
-const APP_VERSION = "0.10.0";
+const APP_VERSION = "0.11.0";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -35,6 +36,105 @@ document.querySelectorAll("nav button").forEach((b) =>
     if (currentTab === "words") renderWords();
   })
 );
+
+// ---------- Sessions ----------
+// Each take belongs to a session, which has its own address <app>/<id> (sessions.js). The list of sessions
+// stays in this browser; the takes are in IndexedDB with their session's id.
+const APP_ROOT = new URL(".", import.meta.url).pathname;   // "/accent-coach/" on the site
+let sessions = store.get("sessions", []);                    // [{ id, name, created, used }]
+let session = null;
+const byUsed = (a, b) => String(b.used).localeCompare(String(a.used));
+const saveSessions = () => store.set("sessions", sessions);
+const sessionLink = (s) => location.origin + APP_ROOT + s.id;
+const defaultSessionName = () => "Session du " + new Date().toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+function makeSession(name, id = newSessionId()) {
+  const now = new Date().toISOString(), s = { id, name, created: now, used: now };
+  sessions.push(s); saveSessions();
+  return s;
+}
+function openSession(s) {
+  session = s; s.used = new Date().toISOString(); saveSessions(); store.set("currentSession", s.id);
+  window.history.replaceState(null, "", APP_ROOT + s.id + location.hash);
+  renderSessionBar();
+}
+async function sessionTakes(id = session?.id) {
+  try { return (await allUtterances()).filter((u) => u.session === id); } catch { return []; }
+}
+async function initSessions() {
+  // the takes recorded before sessions existed go together into one session
+  if (!store.get("sessionsMigrated", false)) {
+    try {
+      const old = (await allUtterances()).filter((u) => !u.session);
+      if (old.length) {
+        const s = makeSession("Mes prises d'avant");
+        s.created = old.map((u) => u.time).filter(Boolean).sort()[0] || s.created; saveSessions();
+        for (const u of old) await updateUtterance(u.id, { session: s.id });
+      }
+      store.set("sessionsMigrated", true);
+    } catch { /* no storage: sessions still work for this visit */ }
+  }
+  const wanted = sessionFromLocation(location.pathname, location.search, APP_ROOT);
+  let s = wanted && sessions.find((x) => x.id === wanted);
+  if (wanted && !s) s = makeSession("Session partagée", wanted);   // a link opened on another device: its own history starts here
+  s ||= sessions.find((x) => x.id === store.get("currentSession")) || [...sessions].sort(byUsed)[0] || makeSession(defaultSessionName());
+  openSession(s);
+}
+// after a save: at most one refresh every 0.4 s (a free take saves each phrase several times)
+function refreshSessionBar() { clearTimeout(refreshSessionBar.t); refreshSessionBar.t = setTimeout(renderSessionBar, 400); }
+async function renderSessionBar() {
+  if (!session) return;
+  const takes = await sessionTakes(), sum = sessionSummary(takes, sentencesOf(takes));
+  $("sessionName").innerHTML = `<b>${esc(session.name)}</b><small>${sum.takes ? `${sum.takes} prise${sum.takes > 1 ? "s" : ""}${sum.total !== null ? ` · note ${fr1(sum.total)}` : ""}` : "aucune prise pour l'instant"} ▾</small>`;
+  if (!$("sessionPanel").hidden) renderSessionPanel();
+}
+async function renderSessionPanel() {
+  let all = [];
+  try { all = await allUtterances(); } catch { /* no storage */ }
+  const list = [...sessions].sort(byUsed).map((s) => {
+    const mine = all.filter((u) => u.session === s.id), sum = sessionSummary(mine, sentencesOf(mine));
+    return `<li><button data-session="${esc(s.id)}" class="${s.id === session.id ? "active" : ""}"><b>${esc(s.name)}</b><small>${new Date(s.created).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })} · ${sum.takes} prise${sum.takes > 1 ? "s" : ""}${sum.total !== null ? ` · note ${fr1(sum.total)}` : ""}</small></button></li>`;
+  }).join("");
+  $("sessionPanel").innerHTML = `<label>Nom de cette session<input id="sessionRename" value="${esc(session.name)}" autocomplete="off"></label>` +
+    `<p class="hint">Son lien : <span class="slink">${esc(sessionLink(session).replace(/^https?:\/\//, ""))}</span></p>` +
+    `<p class="rlabel">Toutes tes sessions</p><ul class="slist">${list}</ul>`;
+}
+function switchSession(s) {
+  openSession(s);
+  stashedTake = null;
+  showTarget();
+  if (currentTab === "words") renderWords();
+}
+$("sessionName").addEventListener("click", () => {
+  $("sessionPanel").hidden = !$("sessionPanel").hidden;
+  if (!$("sessionPanel").hidden) renderSessionPanel();
+});
+$("sessionPanel").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-session]");
+  if (!b) return;
+  const s = sessions.find((x) => x.id === b.dataset.session);
+  if (s && s.id !== session.id) switchSession(s);
+  $("sessionPanel").hidden = true;
+});
+$("sessionPanel").addEventListener("change", (e) => {
+  if (e.target.id !== "sessionRename") return;
+  const name = e.target.value.trim();
+  if (name) { session.name = name; saveSessions(); renderSessionBar(); }
+});
+$("newSession").addEventListener("click", () => { switchSession(makeSession(defaultSessionName())); $("sessionPanel").hidden = true; flash("Nouvelle session créée. Ses prises et ses stats repartent de zéro."); });
+$("shareSession").addEventListener("click", async () => {
+  const url = sessionLink(session);
+  try {
+    if (navigator.share) { await navigator.share({ title: `Accent Coach : ${session.name}`, url }); return; }
+    await navigator.clipboard.writeText(url);
+    flash("Lien copié : " + url.replace(/^https?:\/\//, ""));
+  } catch (e) { if (e?.name !== "AbortError") flash("Le lien de la session : " + url.replace(/^https?:\/\//, "")); }
+});
+// A short message under the session bar.
+function flash(text) {
+  const p = $("sessionFlash");
+  p.textContent = text; p.hidden = false;
+  clearTimeout(flash.t); flash.t = setTimeout(() => { p.hidden = true; }, 5000);
+}
 
 // ---------- Settings ----------
 for (const [id, key, def] of [["apiKey", "apiKey", ""], ["model", "model", "claude-haiku-5-5"], ["profile", "profile", ""]]) {
@@ -70,13 +170,18 @@ function noteWord(word, heard) {
 const dayFr = (iso) => new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
 const period = (a, b) => (!a ? "" : dayFr(a) === dayFr(b) ? `, le ${dayFr(a)}` : `, du ${dayFr(a)} au ${dayFr(b)}`);
 const pc = (x) => `${Math.round(x * 100)}\u00a0%`;
+let statsScope = "session";   // the statistics of the session in use, or of every session
 async function renderStats() {
   const box = $("stats");
   let utterances = [];
   try { utterances = await allUtterances(); } catch { /* no storage */ }
-  const S = sentencesOf(utterances);
+  const mine = statsScope === "all" ? utterances : utterances.filter((u) => u.session === session?.id);
+  const S = sentencesOf(mine);
+  const head = `<h2 class="big">Ce qu'il faut travailler</h2>` +
+    `<div class="seg" id="statsScope"><button data-scope="session" class="${statsScope === "session" ? "active" : ""}">Cette session</button><button data-scope="all" class="${statsScope === "all" ? "active" : ""}">Toutes les sessions</button></div>` +
+    (statsScope === "session" && session ? `<p class="hint">Session « ${esc(session.name)} ».</p>` : "");
   if (!S.length) {
-    box.innerHTML = `<h2 class="big">Ce qu'il faut travailler</h2><p class="hint">Pas encore de phrase analysée. Active l'analyse dans l'onglet Entraînement, puis parle ou lis quelques phrases : leurs résultats s'additionnent ici.</p>`;
+    box.innerHTML = head + `<p class="hint">Pas encore de phrase analysée ${statsScope === "session" ? "dans cette session" : ""}. Active l'analyse dans l'onglet Entraînement, puis parle ou lis quelques phrases : leurs résultats s'additionnent ici.</p>` + historyHtml(mine);
     return;
   }
   const st = computeStats(S), f = st.force;
@@ -98,7 +203,7 @@ async function renderStats() {
     `</tbody></table><p class="legend">« Un natif » : moyenne de 166 enregistrements d'Anglais natifs, mesurés par la même appli. <span class="lk high">Vert</span> : proche d'un natif, <span class="lk mid">orange</span> : à surveiller, <span class="lk low">rouge</span> : loin.</p>`;
   const chipWords = (list, fmt) => list.map((w) => `<button class="wchip" data-say="${esc(w.key)}">${esc(w.key)} <small>${fmt(w)}</small></button>`).join("");
   const partChips = Object.entries(st.parts).filter(([, x]) => x !== null).map(([n, x]) => `<span class="gp ${x < 6 ? "low" : x < 7.5 ? "mid" : "high"}">${PART_NAMES[n]} <b>${fr1(x)}</b> <small>(natif ${fr1(NATIVE.parts[n])})</small></span>`).join("");
-  box.innerHTML = `<h2 class="big">Ce qu'il faut travailler</h2>` +
+  box.innerHTML = head +
     `<p class="hint">Sur ${st.n} phrase${st.n > 1 ? "s" : ""} analysée${st.n > 1 ? "s" : ""} (${st.read} lue${st.read > 1 ? "s" : ""}, ${st.free} en parole libre)${period(st.first, st.last)}. La force et le rythme passent avant les sons, comme tu l'as choisi.</p>` +
     (prio.length ? `<ol class="prio">${prio.map((x) => `<li><b>${esc(x.title)}</b><p>${esc(x.text)}</p><p class="tip">${esc(x.tip)}</p></li>`).join("")}</ol>`
       : `<p class="verdict good">Rien d'alarmant : tu es proche d'un natif sur tout ce que je mesure.</p>`) +
@@ -110,8 +215,36 @@ async function renderStats() {
     (f.weak.length ? `<h2>Mots importants pas assez appuyés</h2><div class="wchips">${chipWords(f.weak, (w) => `${w.n} fois`)}</div>` : "") +
     (st.misheard.length ? `<h2>Mots lus compris de travers</h2><div class="wchips">${chipWords(st.misheard, (w) => `${w.n} fois${w.extra[0] ? `, compris « ${esc(w.extra[0])} »` : ""}`)}</div>` : "") +
     `<h2>Sons qui reviennent</h2><ul class="notes">${st.sounds.length ? st.sounds.map((p) => `<li><span><b>${esc(p.label)}</b> : ${p.hits} fois sur ${p.chances}<br><small>${esc(p.tip)} Mots : ${esc(p.words.slice(0, 8).join(", "))}</small></span></li>`).join("") : "<li>Aucune erreur de son qui se répète pour l'instant.</li>"}</ul>` +
-    `<p class="legend">Touche un mot pour l'écouter. Une alerte isolée peut être une fausse alerte ; une erreur qui revient sur plusieurs phrases est fiable.</p>`;
+    `<p class="legend">Touche un mot pour l'écouter. Une alerte isolée peut être une fausse alerte ; une erreur qui revient sur plusieurs phrases est fiable.</p>` +
+    historyHtml(mine);
 }
+// The takes, newest first: when, which mode, what was said, the note, and the force verdict. ▶ plays the recording.
+const MODE_NAMES = { read: "Lecture", free: "Parole libre", chat: "Conversation" };
+const FORCE_SHORT = { syllable: "appui sur la mauvaise syllabe", flat: "trop plat", soft: "un peu plat", misplaced: "force mal placée", ok: "bon relief" };
+let historyAudio = new Map();   // id -> recording, for ▶
+function historyHtml(takes) {
+  historyAudio = new Map(takes.filter((u) => u.audio).map((u) => [u.id, u.audio]));
+  const rows = [...takes].sort((a, b) => String(b.time || "").localeCompare(String(a.time || ""))).slice(0, 60).map((u) => {
+    const when = u.time ? new Date(u.time) : null;
+    const day = when && when.toDateString() !== new Date().toDateString() ? when.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) + " " : "";
+    const ps = u.phraseResults || [];
+    const text = u.mode === "read" ? u.expected : ps.length ? ps.map((p) => p.text).join(" ") : u.understood || u.heard || "";
+    const notes = ps.length ? ps.map((p) => p.total).filter((x) => typeof x === "number") : typeof u.global?.total === "number" ? [u.global.total] : [];
+    const note = notes.length ? notes.reduce((a, b) => a + b, 0) / notes.length : null;
+    const kinds = ps.length ? ps.map((p) => p.force?.main).filter(Boolean) : u.force?.main ? [u.force.main] : [];
+    const kind = kinds.length ? [...kinds].sort((a, b) => kinds.filter((k) => k === b).length - kinds.filter((k) => k === a).length)[0] : null;
+    return `<li class="hist">${u.audio ? `<button class="hplay" data-play="${u.id}" aria-label="Écouter cette prise">▶</button>` : `<span class="hplay"></span>`}` +
+      `<span class="htext"><b>${when ? day + when.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : ""}</b> · ${MODE_NAMES[u.mode] || u.mode}${ps.length > 1 ? ` · ${ps.length} phrases` : ""}${note !== null ? ` · <b>${fr1(note)}</b>` : ""}` +
+      `<br><small>${esc((text || "…").slice(0, 140))}${(text || "").length > 140 ? "…" : ""}</small>${kind ? `<br><small class="hk ${kind === "ok" ? "good" : "warn"}">Force : ${FORCE_SHORT[kind] || kind}</small>` : ""}</span></li>`;
+  });
+  return `<h2>Historique${statsScope === "session" ? " de la session" : ""}</h2>` + (rows.length ? `<ul class="history">${rows.join("")}</ul>` : `<p class="hint">Aucune prise pour l'instant.</p>`);
+}
+$("stats").addEventListener("click", (e) => {
+  const sc = e.target.closest("button[data-scope]");
+  if (sc) { statsScope = sc.dataset.scope; return renderStats(); }
+  const pl = e.target.closest("button[data-play]");
+  if (pl) { const a = historyAudio.get(Number(pl.dataset.play)); if (a) play(URL.createObjectURL(a)); return; }
+});
 $("stats").addEventListener("click", (e) => { const b = e.target.closest("button[data-say]"); if (b) speak(b.dataset.say, 0.8); });
 function renderWords() {
   renderStats();
@@ -491,9 +624,10 @@ async function endTurn() {
     id = await saveUtterance({
       time: new Date(t.startedAt).toISOString(), durationMs: Date.now() - t.startedAt, mode: t.mode, app: APP_VERSION,
       expected: t.expected, prompt: t.prompt, heard: text, confidence: t.confidence,
-      recognitionError: t.recognitionError, audio,
+      recognitionError: t.recognitionError, audio, session: session?.id,
     });
     refreshDataCount();
+    renderSessionBar();
   } catch { /* storage full or unavailable: the live feedback still works */ }
   if (t.mode === "chat") {
     if (text) sendChat(text, t.confidence ?? 1);
@@ -776,7 +910,7 @@ function runPhrase(take, p) {
 function persistTake(take) {
   if (!take.id) return;
   const ps = take.phrases.filter((p) => p.text);
-  updateUtterance(take.id, {
+  return updateUtterance(take.id, {
     understood: ps.map((p) => p.text).join(" "), phrases: ps.map(({ start, end, text }) => ({ start, end, text })),
     // per phrase, what the statistics screen adds up (stats.js)
     phraseResults: ps.map((p) => {
@@ -787,7 +921,7 @@ function persistTake(take) {
         stressAlerts: stressAlertsOf(known, m.stress),
       };
     }),
-  });
+  }).then(refreshSessionBar, () => {});
 }
 function renderTake(take) {
   if (freeTake !== take || !$("phChips")) return;
@@ -888,7 +1022,7 @@ async function analyseCore({ pcm, text, expected = null, understood = null, from
     force: core.force && forceRecord(core.force) });
   const values = !core.gone && pcm ? measure(result, pcm, { reference: expected || (fromRecogniser ? null : text), understood, rhythm: core.rhythm, stress }) : null;
   const g = values ? globalScore(values) : null;
-  if (values) save({ measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } });
+  if (values) Promise.resolve(save({ measures: values, global: g && { total: g.total, parts: Object.fromEntries(Object.entries(g.parts).map(([k, x]) => [k, x.score])), model: g.model } })).then(() => !phrase && refreshSessionBar(), () => {});
   core.g = g; core.total = g ? g.total : null;
   return core;
 }
@@ -1086,3 +1220,4 @@ $("deep").addEventListener("change", (e) => {
 });
 
 showTarget();
+initSessions();

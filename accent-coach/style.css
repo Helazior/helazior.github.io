@@ -183,3 +183,25 @@ table.cmp { width: 100%; border-collapse: collapse; background: var(--card); bor
 .target.rhythm .s1 { font-size: 1.3rem; }
 .target.rhythm .s2 { font-size: 1.6rem; }
 .target.rhythm .s3 { font-size: 1.95rem; }
+/* v0.11.0: sessions */
+.sessionbar { display: flex; gap: 6px; align-items: stretch; margin: 0 0 10px; }
+.sessionbar button { padding: 8px 10px; font-size: .9rem; }
+.sname { flex: 1; min-width: 0; text-align: left; display: flex; flex-direction: column; line-height: 1.25; }
+.sname b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sname small { color: var(--muted); font-size: .8rem; }
+.flash { margin: -4px 0 10px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 14%, var(--card)); font-size: .9rem; word-break: break-all; }
+.spanel { background: var(--card); border-radius: 12px; padding: 4px 12px 10px; margin: 0 0 12px; }
+.spanel label { margin-top: 8px; }
+.slink { color: var(--fg); word-break: break-all; }
+.slist { list-style: none; padding: 0; margin: 4px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.slist button { width: 100%; text-align: left; display: flex; flex-direction: column; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); background: var(--bg); }
+.slist button.active { border-color: var(--accent); }
+.slist small { color: var(--muted); }
+#statsScope { margin: 6px 0; }
+.history { list-style: none; padding: 0; margin: 6px 0; }
+.hist { display: flex; gap: 10px; align-items: flex-start; background: var(--card); border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; }
+.hist .hplay { flex: none; width: 38px; height: 38px; padding: 0; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); background: var(--bg); }
+.hist span.hplay { border: 0; background: transparent; }
+.htext { flex: 1; min-width: 0; font-size: .92rem; }
+.htext small { color: var(--muted); }
+.hk.warn { color: var(--warn); } .hk.good { color: var(--ok); }

@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14213d">
 <title>Accent Coach</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=0.10.0">
+<link rel="stylesheet" href="style.css?v=0.11.0">
 </head>
 <body>
 <header>
@@ -23,6 +23,13 @@
 
 <main>
   <section id="train" class="tab active">
+    <div class="sessionbar">
+      <button id="sessionName" class="sname" aria-label="Session en cours, toucher pour en changer"></button>
+      <button id="newSession">＋ Nouvelle</button>
+      <button id="shareSession" aria-label="Partager le lien de la session">🔗</button>
+    </div>
+    <p id="sessionFlash" class="flash" hidden></p>
+    <div id="sessionPanel" class="spanel" hidden></div>
     <div class="seg"><button id="modeFree" class="active">Parole libre</button><button id="modeRead">Lecture</button></div>
     <p class="focus" id="focus"></p>
     <p class="target" id="target"></p>
@@ -87,6 +94,6 @@
   <p id="micHint" class="hint">Touche pour parler</p>
 </footer>
 
-<script type="module" src="app.js?v=0.10.0"></script>
+<script type="module" src="app.js?v=0.11.0"></script>
 </body>
 </html>
