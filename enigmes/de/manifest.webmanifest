@@ -1,0 +1,29 @@
+{
+ "name": "Rätsel",
+ "short_name": "Rätsel",
+ "lang": "de",
+ "description": "Jeden Tag ein Wort zum Erraten.",
+ "start_url": "/enigmes/de/",
+ "scope": "/enigmes/de/",
+ "display": "standalone",
+ "background_color": "#ffffff",
+ "theme_color": "#ffffff",
+ "icons": [
+  {
+   "src": "/enigmes/icone-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/enigmes/icone-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "/enigmes/icone-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}

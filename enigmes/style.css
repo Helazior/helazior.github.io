@@ -106,7 +106,17 @@ button {
   text-decoration: none;
   padding: .7rem 0;
 }
-.haut a:first-child { font-weight: 700; }
+.haut > a:first-child { font-weight: 700; }
+
+/* Le choix de la langue : trois sigles, celui de la page en gras */
+.langues { display: flex; margin-left: auto; margin-right: 1.1rem; font-size: 1rem; letter-spacing: .02em; }
+.langues a, .langues span { padding: .7rem .32rem; }
+.langues span { font-weight: 700; }
+@media (max-width: 350px) {              /* petit téléphone : « Énigmes  FR EN DE  Aujourd'hui » doit tenir */
+  .haut { font-size: 1.125rem; }
+  .langues { margin-right: .6rem; font-size: .875rem; }
+  .langues a, .langues span { padding: .7rem .22rem; }
+}
 
 
 /* Balise : le numéro dans son disque */

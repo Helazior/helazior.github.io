@@ -1,0 +1,29 @@
+{
+ "name": "Riddles",
+ "short_name": "Riddles",
+ "lang": "en",
+ "description": "One word to find, every day.",
+ "start_url": "/enigmes/en/",
+ "scope": "/enigmes/en/",
+ "display": "standalone",
+ "background_color": "#ffffff",
+ "theme_color": "#ffffff",
+ "icons": [
+  {
+   "src": "/enigmes/icone-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/enigmes/icone-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "/enigmes/icone-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
