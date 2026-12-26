@@ -1,4 +1,4 @@
-const L = {"code":"fr","racine":"/enigmes/","toutes":"toutes/","cle":"enigmes","vu":"vu","sigle":"FR","langue":"Langue","site":"Énigmes","tout":"Toutes","jour":"Aujourd’hui","question":"Qui suis-je ?","indice":"Indice","reponse":"Réponse","sur":"Sûr ?","presque":"Presque.","non":"Non.","partager":"Partager","copie":"Copié","autre":"Une autre","prochaine":"Prochaine dans ","nouvelle":"Nouvelle énigme","enigme":"Énigme","duJour":"Énigme du jour, numéro ","voisines":"Énigmes voisines","toutesLes":"Toutes les énigmes","avant":"Énigmes ","apres":"","sur_":" sur ","date":"fr-FR","le":"Le ","titre":"Énigme {niveau} n° {n} : {vers}","trouvee":[", trouvée avec l’indice",", trouvée en {k} essais",", trouvée du premier coup"],"niveaux":[null,{"un":"Facile","des":"Faciles","id":"faciles"},{"un":"Corsée","des":"Corsées","id":"corsees"},{"un":"Difficile","des":"Difficiles","id":"difficiles"},{"un":"Redoutable","des":"Redoutables","id":"redoutables"}],"vides":"le la les l un une des du de d au aux et je tu suis es c est ce sont","pluriel":"[sx]$"};
+const L = {"code":"fr","racine":"/enigmes/","toutes":"toutes/","cle":"enigmes","sigle":"FR","langue":"Langue","site":"Énigmes","tout":"Toutes","jour":"Aujourd’hui","question":"Qui suis-je ?","indice":"Indice","reponse":"Réponse","sur":"Sûr ?","presque":"Presque.","non":"Non.","partager":"Partager","copie":"Copié","autre":"Une autre","prochaine":"Prochaine dans ","nouvelle":"Nouvelle énigme","enigme":"Énigme","duJour":"Énigme du jour, numéro ","voisines":"Énigmes voisines","toutesLes":"Toutes les énigmes","avant":"Énigmes ","apres":"","sur_":" sur ","date":"fr-FR","le":"Le ","titre":"Énigme {niveau} n° {n} : {vers}","trouvee":[", trouvée avec l’indice",", trouvée en {k} essais",", trouvée du premier coup"],"niveaux":[null,{"un":"Facile","des":"Faciles","id":"faciles"},{"un":"Corsée","des":"Corsées","id":"corsees"},{"un":"Difficile","des":"Difficiles","id":"difficiles"},{"un":"Redoutable","des":"Redoutables","id":"redoutables"}],"vides":"le la les l un une des du de d au aux et je tu suis es c est ce sont","pluriel":"[sx]$"};
 const RACINE = L.racine, NIVEAUX = L.niveaux;
 
 const balise = (n, plein) => `<span class="balise${plein ? ' pleine' : ''}">${n}</span>`;
@@ -146,8 +146,9 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
 
 
 
-  /* Deux tons. La page est en couleur sur blanc ; son reflet, blanc sur couleur, la recouvre
-     sous le niveau de l'eau. À sec ou pleine, elle se passe de reflet. */
+  /* La page est toute blanche (ou toute noire en thème sombre) tant qu'on cherche. Quand on trouve, la couleur
+     du niveau monte et la remplit : pendant la montée, un reflet de la page, blanc sur couleur, la recouvre
+     sous le niveau. À sec ou pleine, elle se passe de reflet. */
 
   const page = $('.page');
   let eau = null, niveau = 0, course = 0;
@@ -201,24 +202,17 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
       corps.append(eau);
       refleter();
     }
-    let y = (1 - v) * page.offsetHeight;
-    const champ = $('#r');
-    if (champ) {                          // le niveau ne s'arrête jamais en travers de la saisie
-      const r = champ.getBoundingClientRect(), haut = r.top + scrollY - 6, bas = r.bottom + scrollY + 6;
-      if (!course && y > haut && y < bas) y = y - haut < bas - y ? haut : bas;
-      champ.classList.toggle('sous', y < (haut + bas) / 2);
-    }
-    eau.style.clipPath = `inset(${y.toFixed(1)}px 0 0)`;
+    eau.style.clipPath = `inset(${((1 - v) * page.offsetHeight).toFixed(1)}px 0 0)`;
   };
 
-  const couler = (but, duree, courbe, delai = 0) => {
+  const couler = (but, duree, courbe) => {
     cancelAnimationFrame(course);
     course = 0;
     if (calme) return poser(but);
     const de = niveau;
     let t0;
     const pas = t => {
-      if (t0 === undefined) t0 = t + delai;
+      if (t0 === undefined) t0 = t;
       const p = Math.min(1, Math.max(0, (t - t0) / duree));
       course = p < 1 ? requestAnimationFrame(pas) : 0;
       poser(p < 1 ? de + (but - de) * courbe(p) : but);
@@ -226,7 +220,6 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
     course = requestAnimationFrame(pas);
   };
   const monter = p => 1 - (1 - p) ** 3;
-  const descendre = p => p < .5 ? 4 * p ** 3 : 1 - (2 - 2 * p) ** 3 / 2;
 
   const surveiller = () => {
     new MutationObserver(() => { refleter(); poser(niveau); })
@@ -240,8 +233,7 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
   const jouer = n => {
     const e = enigmes[n - 1];
     const aujourdhui = n === duJour;
-    const fin = minuit(Date.now(), 1), depuis = minuit(Date.now(), -1);
-    const reste = () => Math.max(0, (fin - Date.now()) / (fin - depuis));
+    const fin = minuit(Date.now(), 1);
 
     if (ici && corps.classList.contains('attente'))     // page construite avant la sortie de l'énigme
       document.title = L.titre.replace('{niveau}', NIVEAUX[e.niveau].un.toLowerCase()).replace('{Niveau}', NIVEAUX[e.niveau].un).replace('{n}', n).replace('{vers}', e.vers[0].replace(/[\s\u00a0]*[;:,.…]+$/, ''));
@@ -329,12 +321,6 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
       };
       champ.oninput = () => { dit.textContent = ''; };
       if (matchMedia('(hover: hover) and (pointer: fine)').matches) champ.focus({ preventScroll: true });
-
-      if (aujourdhui) {
-        let vu; try { vu = sessionStorage.getItem(L.vu); sessionStorage.setItem(L.vu, rang); } catch (err) {}
-        if (vu === String(rang) || calme) poser(reste());
-        else { poser(1); couler(reste(), 1500, descendre, 250); }
-      }
     }
 
     bas.innerHTML = (aujourdhui ? '<span class="delai"></span>' : '') + voisines(n, sorties, etat);
@@ -349,7 +335,6 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
         return;
       }
       $('.delai').textContent = L.prochaine + (s >= 60 ? `${Math.floor(s / 60)}\u00a0h\u00a0${String(s % 60).padStart(2, '0')}` : `${s}\u00a0min`);
-      if (!course && !(etat[n] && etat[n].r)) poser(reste());
     };
     battre();
     setInterval(battre, 1e4);

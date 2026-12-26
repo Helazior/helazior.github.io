@@ -67,8 +67,8 @@ button {
 @keyframes secours { to { visibility: visible; } }
 
 
-/* Deux tons. La page est écrite en couleur sur blanc ; app.js pose dessus
-   son reflet, blanc sur couleur, découpé au niveau de l'eau. */
+/* La page est écrite en couleur sur blanc. Quand on trouve, la couleur monte : app.js pose
+   sur la page son reflet, blanc sur couleur, découpé au niveau atteint. */
 
 .jeu { --encre: var(--c); }
 .maree, .plein, .piste { --encre: #fff; --papier: var(--c); }
@@ -80,9 +80,6 @@ button {
   pointer-events: none;
   -webkit-user-select: none; user-select: none;
 }
-.champ input { position: relative; z-index: 2; }        /* la saisie passe au-dessus du reflet */
-.champ .sous { color: #fff; }
-.maree .champ input { visibility: hidden; }
 
 .page {
   min-height: 100vh;
