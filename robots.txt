@@ -62,3 +62,4 @@ User-agent: ZoominfoBot
 Disallow: /
 
 Sitemap: https://helazior.github.io/sitemap.xml
+Sitemap: https://helazior.com/enigmes/sitemap.xml

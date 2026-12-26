@@ -9,12 +9,12 @@ const NIVEAUX = [
 
 const balise = (n, plein) => `<span class="balise${plein ? ' pleine' : ''}">${n}</span>`;
 
-const tete = (n, e, plein) =>
-  `<h1 class="tete" aria-label="Énigme ${n}, ${NIVEAUX[e.niveau].un.toLowerCase()}">${balise(n, plein)} ${NIVEAUX[e.niveau].un}</h1>`;
+const tete = (n, e, plein, jour) =>
+  `<h1 class="tete"><span class="cache">${jour ? 'Énigme du jour, numéro ' : 'Énigme '}</span>${balise(n, plein)}<span class="cache">,</span> ${NIVEAUX[e.niveau].un}</h1>`;
 
 const vers = e => `<ol class="vers">${e.vers.map(v => `<li>${v}</li>`).join('')}</ol>`;
 
-const enigme = (n, e) => tete(n, e) + vers(e) + (e.note ? `<p class="note">${e.note}</p>` : '');
+const enigme = (n, e, jour) => tete(n, e, false, jour) + vers(e) + (e.note ? `<p class="note">${e.note}</p>` : '');
 
 const formulaire = e => `
 <form novalidate>
@@ -30,8 +30,8 @@ const formulaire = e => `
   <output></output>
 </p>`;
 
-const solution = (n, e, trouvee, autre) => {
-  return tete(n, e, trouvee) +
+const solution = (n, e, trouvee, autre, jour) => {
+  return tete(n, e, trouvee, jour) +
     `<p class="mot" role="heading" aria-level="2" tabindex="-1">${e.mot.replace(/\b(le|la|les|de|et)\s/gi, '$1\u00a0').replace(/\S+-\S+/g, '<span class="bloc">$&</span>')}</p>` +
     `<ol class="vers">${e.vers.map((v, i) =>
       `<li><span>${v}</span>${e.sens[i] ? ` <b class="sens" style="--i:${i}">${e.sens[i]}</b>` : ''}</li>`).join('')}</ol>` +
@@ -39,12 +39,15 @@ const solution = (n, e, trouvee, autre) => {
     (autre ? `<a class="lien" href="${RACINE}${autre}/">Une autre</a>` : '') + `</p>`;
 };
 
+const voisines = (n, total, etat) => '<nav aria-label="Énigmes voisines">' + [n - 1, n + 1].filter(v => v >= 1 && v <= total).map(v =>
+  `<a href="${RACINE}${v}/"><span class="cache">Énigme </span>${balise(v, etat[v] && etat[v].r === 't')}</a>`).join('') + '</nav>';
+
 const pistes = (liste, etat) => '<h1 class="cache">Toutes les énigmes</h1>' + [1, 2, 3, 4].map(v => {
   const p = NIVEAUX[v];
   const rangs = liste.filter(([, e]) => e.niveau === v);
   const pris = rangs.filter(([n]) => etat[n] && etat[n].r === 't').length;
   return `<section class="piste n${v}" id="${p.id}">
-<h2><button type="button" aria-expanded="false" aria-controls="t${v}">${p.des} <span class="compte" aria-label="${pris} sur ${rangs.length}">${pris}/${rangs.length}</span></button></h2>
+<h2><button type="button" aria-expanded="false" aria-controls="t${v}"><span class="cache">Énigmes </span>${p.des} <span class="compte" aria-label="${pris} sur ${rangs.length}">${pris}/${rangs.length}</span></button></h2>
 <div class="tiroir"><ol id="t${v}">${rangs.map(([n, e]) => {
     const s = etat[n];
     return `<li><a href="${RACINE}${n}/">${balise(n, s && s.r === 't')} <span${s && s.r ? ' class="connu"' : ''}>${s && s.r ? e.mot : e.vers[0]}</span></a></li>`;
@@ -247,7 +250,7 @@ const pistes = (liste, etat) => '<h1 class="cache">Toutes les énigmes</h1>' + [
 
     const montrer = anime => {
       const s = etat[n];
-      main.innerHTML = solution(n, e, s.r === 't', autre(n));
+      main.innerHTML = solution(n, e, s.r === 't', autre(n), aujourdhui);
       main.className = 'fini' + (anime ? ' vient' : '');
       ajuster();
       document.fonts.ready.then(ajuster);
@@ -285,7 +288,7 @@ const pistes = (liste, etat) => '<h1 class="cache">Toutes les énigmes</h1>' + [
       poser(etat[n].r === 't' ? 1 : 0);
       montrer(false);
     } else {
-      main.innerHTML = enigme(n, e) + formulaire(e);
+      main.innerHTML = enigme(n, e, aujourdhui) + formulaire(e);
       const form = $('form'), champ = $('#r'), dit = $('output');
 
       const aider = () => {
@@ -322,9 +325,7 @@ const pistes = (liste, etat) => '<h1 class="cache">Toutes les énigmes</h1>' + [
       }
     }
 
-    const voisines = (n > 1 ? `<a href="${RACINE}${n - 1}/" aria-label="Énigme ${n - 1}">${balise(n - 1, etat[n - 1] && etat[n - 1].r === 't')}</a>` : '') +
-      (n < N ? `<a href="${RACINE}${n + 1}/" aria-label="Énigme ${n + 1}">${balise(n + 1, etat[n + 1] && etat[n + 1].r === 't')}</a>` : '');
-    bas.innerHTML = (aujourdhui ? '<span class="delai"></span>' : '') + `<nav>${voisines}</nav>`;
+    bas.innerHTML = (aujourdhui ? '<span class="delai"></span>' : '') + voisines(n, N, etat);
 
     if (!aujourdhui) return;
     const battre = () => {
