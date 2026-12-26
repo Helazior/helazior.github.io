@@ -190,6 +190,7 @@ label { flex: 1 0 100%; font-weight: 700; }
   padding-bottom: .08em;
 }
 .bloc { white-space: nowrap; }
+.date { margin-top: 1.2rem; font-weight: 700; font-size: clamp(2.6rem, 11vw, 7rem); line-height: 1; letter-spacing: -.04em; }
 .fini .vers {
   margin: 1.5rem 0 1.4rem;
   font-size: clamp(1.25rem, 1rem + 1.05vw, 2rem); line-height: 1.22; letter-spacing: -.012em;
