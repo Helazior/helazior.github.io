@@ -224,6 +224,18 @@ label { flex: 1 0 100%; font-weight: 700; }
   .ronds { margin-left: -.55rem; }
 }
 
+/* Un mot à l'auteur */
+.retour { display: block; margin: 0; font-size: 1.25rem; }
+.retour output { margin-left: 1.2rem; font-weight: 700; }
+.ecrire { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .9rem; max-width: 30rem; margin: .4rem 0 .8rem; }
+.ecrire[hidden] { display: none; }
+.ecrire label { font-size: 1.1rem; font-weight: 400; }
+.ecrire textarea {
+  flex: 1; min-width: 0; width: 0; margin: 0; padding: .5rem .6rem;
+  background: none; border: var(--trait) solid; border-radius: 0;
+  color: inherit; font: inherit; letter-spacing: inherit; resize: none; appearance: none;
+}
+
 .suite { display: flex; gap: 1.6rem; font-size: 1.25rem; }
 .part .page > main { opacity: 0; transition: opacity .16s; }
 

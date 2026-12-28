@@ -1,4 +1,5 @@
-const L = {"code":"de","racine":"/enigmes/de/","toutes":"alle/","cle":"raetsel","sigle":"DE","langue":"Sprache","site":"Rätsel","tout":"Alle","jour":"Heute","question":"Was bin ich?","indice":"Tipp","reponse":"Lösung","sur":"Sicher?","presque":"Fast.","non":"Nein.","partager":"Teilen","copie":"Kopiert","autre":"Noch eins","difficulte":"Schwierigkeit","qualite":"Qualität","prochaine":"Nächstes in ","nouvelle":"Neues Rätsel","enigme":"Rätsel","duJour":"Rätsel des Tages, Nummer ","voisines":"Vorheriges und nächstes Rätsel","toutesLes":"Alle Rätsel","avant":"","apres":"e Rätsel","sur_":" von ","date":"de-DE","le":"Am ","titre":"{Niveau}es Rätsel Nr. {n}: {vers}","trouvee":[", mit Tipp gelöst",", in {k} Versuchen gelöst",", auf Anhieb gelöst"],"niveaux":[null,{"un":"Leicht","des":"Leicht","id":"leicht"},{"un":"Knifflig","des":"Knifflig","id":"knifflig"},{"un":"Schwer","des":"Schwer","id":"schwer"},{"un":"Teuflisch","des":"Teuflisch","id":"teuflisch"}],"vides":"der die das ein eine einen einem einer eines den dem des es ist ich bin wir sind","pluriel":"","ue":true};
+const L = {"code":"de","racine":"/enigmes/de/","toutes":"alle/","cle":"raetsel","sigle":"DE","langue":"Sprache","site":"Rätsel","tout":"Alle","jour":"Heute","question":"Was bin ich?","indice":"Tipp","reponse":"Lösung","sur":"Sicher?","presque":"Fast.","non":"Nein.","partager":"Teilen","copie":"Kopiert","autre":"Noch eins","difficulte":"Schwierigkeit","qualite":"Qualität","retour":"Feedback?","prive":"Privat, um das Rätsel zu verbessern","merci":"Danke.","echec":"Nicht gesendet.","prochaine":"Nächstes in ","nouvelle":"Neues Rätsel","enigme":"Rätsel","duJour":"Rätsel des Tages, Nummer ","voisines":"Vorheriges und nächstes Rätsel","toutesLes":"Alle Rätsel","avant":"","apres":"e Rätsel","sur_":" von ","date":"de-DE","le":"Am ","titre":"{Niveau}es Rätsel Nr. {n}: {vers}","trouvee":[", mit Tipp gelöst",", in {k} Versuchen gelöst",", auf Anhieb gelöst"],"niveaux":[null,{"un":"Leicht","des":"Leicht","id":"leicht"},{"un":"Knifflig","des":"Knifflig","id":"knifflig"},{"un":"Schwer","des":"Schwer","id":"schwer"},{"un":"Teuflisch","des":"Teuflisch","id":"teuflisch"}],"vides":"der die das ein eine einen einem einer eines den dem des es ist ich bin wir sind","pluriel":"","ue":true};
+const ENVOI = null;
 const RACINE = L.racine, NIVEAUX = L.niveaux;
 
 const balise = (n, plein) => `<span class="balise${plein ? ' pleine' : ''}">${n}</span>`;
@@ -37,12 +38,20 @@ const avis = s => '<div class="avis">' + [['d', 4, L.difficulte, k => NIVEAUX[k]
   Array.from({ length: max }, (_, i) => `<button type="button" class="rond${i < (s[c] || 0) ? ' pris' : ''}" data-avis="${c}${i + 1}" aria-pressed="${s[c] === i + 1}" title="${dire(i + 1)}"><span class="cache">${dire(i + 1)}</span></button>`).join('') +
   '</span></div>').join('') + '</div>';
 
+// Un mot à l'auteur, privé : replié tant qu'on n'appuie pas, absent tant que rien n'est branché derrière.
+const retour = () => !ENVOI ? '' : `<form class="retour" novalidate>
+  <button type="button" class="lien" data-retour aria-expanded="false" aria-controls="m">${L.retour}</button>
+  <span class="ecrire" hidden><label for="m">${L.prive}</label>
+  <textarea id="m" rows="3" maxlength="300"></textarea><button class="ok">OK</button></span>
+  <output></output>
+</form>`;
+
 const solution = (n, e, trouvee, autre, jour, s) => {
   return tete(n, e, trouvee, jour) +
     `<p class="mot" role="heading" aria-level="2" tabindex="-1">${e.mot.replace(/\b(le|la|les|de|et|the|der|die|das)\s/gi, '$1\u00a0').replace(/, /g, ',\u00a0').replace(/\S+-\S+/g, '<span class="bloc">$&</span>')}</p>` +
     `<ol class="vers">${e.vers.map((v, i) =>
       `<li><span>${v}</span>${e.sens[i] ? ` <b class="sens" style="--i:${i}">${e.sens[i]}</b>` : ''}</li>`).join('')}</ol>` +
-    avis(s) +
+    avis(s) + retour() +
     `<p class="suite"><button type="button" class="lien" data-partage>${L.partager}</button>` +
     (autre ? `<a class="lien" href="${RACINE}${autre}/">${L.autre}</a>` : '') + `</p>`;
 };
@@ -96,12 +105,48 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
   /* Ce que le visiteur a trouvé, gardé dans son navigateur. */
 
   let etat = {};
-  const relire = () => { try { etat = JSON.parse(localStorage.getItem(L.cle)) || {}; } catch (e) {} };
+  const relire = () => {                  // on ne reprend que ce qui a la forme attendue
+    try {
+      const lu = JSON.parse(localStorage.getItem(L.cle)) || {}, propre = {}, court = (v, forme) => forme.test(v) ? v : undefined;
+      for (const n of Object.keys(lu)) if (enigmes[n - 1] && lu[n] && typeof lu[n] === 'object') {
+        const { r, e, i, d, q, k, v } = lu[n];
+        propre[n] = { r: court(r, /^[td]$/), e: court(e, /^\d{1,6}$/), i: court(i, /^1$/), d: court(d, /^[0-4]$/), q: court(q, /^[0-5]$/), k: court(k, /^[a-z0-9]{1,8}$/), v: court(v, /^[0-4][0-5]$/) };
+      }
+      etat = propre;
+    } catch (e) {}
+  };
   relire();
   const noter = (n, champs) => {
     etat[n] = { ...etat[n], ...champs };
     try { localStorage.setItem(L.cle, JSON.stringify(etat)); } catch (e) {}
   };
+
+
+  /* Les avis et les retours partent dans le tableau privé de l'auteur : langue;numéro;difficulté;qualité;code;texte.
+     Le code, tiré au hasard pour chaque énigme, sert seulement à reconnaître un avis modifié. */
+
+  // Le texte d'un inconnu : lettres, chiffres, ponctuation courante et émojis, rien d'autre. Ni balise, ni formule de tableur, ni caractère invisible.
+  const nettoyer = t => t.normalize('NFC').replace(/;/g, ',').replace(/’/g, "'").replace(/[^\p{L}\p{M}\p{N}\p{So} .,:!?'"«»()%€-]+/gu, ' ')
+    .replace(/ +/g, ' ').replace(/^[ .,:!?'"%-]+(?=[\p{L}\p{N}])/u, '').trim().slice(0, 300);
+  const FORME = /^(fr|en|de);[0-9]{1,4};[0-4];[0-5];[a-z0-9]{1,8};[\p{L}\p{M}\p{N}\p{So} .,:!?'"«»()%€-]{0,300}$/u;      // la même règle est posée sur le formulaire
+
+  const envoyer = async (n, texte = '') => {
+    const s = etat[n], k = s.k || Math.random().toString(36).slice(2, 8), note = `${s.d || 0}${s.q || 0}`;
+    const ligne = [L.code, n, s.d || 0, s.q || 0, k, nettoyer(texte)].join(';');
+    if (!FORME.test(ligne)) throw new Error('avis mal formé');
+    noter(n, { k, v: note });             // noté parti d'avance : la page peut se fermer avant la réponse
+    return fetch(ENVOI.url, {
+      method: 'POST', mode: 'no-cors', credentials: 'omit', keepalive: true,
+      body: new URLSearchParams({ [ENVOI.champ]: ligne }),
+    }).catch(err => { noter(n, { v: s.v }); throw err; });
+  };
+  const envoyerNotes = () => {            // en quittant la page, et à la visite suivante pour ce qui n'est pas parti
+    if (!ENVOI) return;
+    relire();
+    Object.keys(etat).filter(n => (etat[n].v || '00') !== `${etat[n].d || 0}${etat[n].q || 0}`).slice(0, 20).forEach(n => envoyer(n).catch(() => {}));
+  };
+  envoyerNotes();
+  document.addEventListener('visibilitychange', () => { if (document.hidden) envoyerNotes(); });
 
 
   /* La réponse : sans accents, sans article, singulier ou pluriel. */
@@ -268,6 +313,28 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
       onresize = ajuster;
       $('[data-partage]').onclick = partager;
       main.querySelectorAll('.rond').forEach(b => { b.onclick = donnerAvis; });
+      if (ENVOI) brancherRetour($('.retour'));
+    };
+
+    const brancherRetour = form => {
+      const lien = $('[data-retour]', form), zone = $('.ecrire', form), champ = $('textarea', form), dit = $('output', form);
+      lien.onclick = () => {
+        zone.hidden = !zone.hidden; dit.textContent = '';
+        lien.setAttribute('aria-expanded', !zone.hidden);
+        if (!zone.hidden) champ.focus();
+      };
+      form.onsubmit = async ev => {
+        ev.preventDefault();
+        const texte = nettoyer(champ.value), ok = $('.ok', form);
+        if (!texte) return champ.focus();
+        ok.disabled = true; dit.textContent = '';
+        try {
+          await envoyer(n, texte);
+          champ.value = ''; zone.hidden = true; lien.setAttribute('aria-expanded', false);
+          dit.textContent = L.merci; lien.focus({ preventScroll: true });
+        } catch (err) { dit.textContent = L.echec; }     // hors ligne : le texte reste là
+        ok.disabled = false;
+      };
     };
 
     const donnerAvis = ({ currentTarget: b }) => {      // un second appui sur le même rond retire la note
