@@ -1,4 +1,4 @@
-const L = {"code":"en","racine":"/enigmes/en/","toutes":"all/","cle":"riddles","sigle":"EN","langue":"Language","site":"Riddles","tout":"All","jour":"Today","question":"What am I?","indice":"Hint","reponse":"Answer","sur":"Sure?","presque":"Close.","non":"No.","partager":"Share","copie":"Copied","autre":"Another","prochaine":"Next in ","nouvelle":"New riddle","enigme":"Riddle","duJour":"Riddle of the day, number ","voisines":"Previous and next riddles","toutesLes":"All riddles","avant":"","apres":" riddles","sur_":" of ","date":"en-GB","le":"","titre":"{Niveau} riddle no. {n}: {vers}","trouvee":[", solved with the hint",", solved in {k} tries",", solved first time"],"niveaux":[null,{"un":"Easy","des":"Easy","id":"easy"},{"un":"Tricky","des":"Tricky","id":"tricky"},{"un":"Hard","des":"Hard","id":"hard"},{"un":"Fiendish","des":"Fiendish","id":"fiendish"}],"vides":"the a an it is s am m are its","pluriel":"s$"};
+const L = {"code":"en","racine":"/enigmes/en/","toutes":"all/","cle":"riddles","sigle":"EN","langue":"Language","site":"Riddles","tout":"All","jour":"Today","question":"What am I?","indice":"Hint","reponse":"Answer","sur":"Sure?","presque":"Close.","non":"No.","partager":"Share","copie":"Copied","autre":"Another","difficulte":"Difficulty","qualite":"Quality","prochaine":"Next in ","nouvelle":"New riddle","enigme":"Riddle","duJour":"Riddle of the day, number ","voisines":"Previous and next riddles","toutesLes":"All riddles","avant":"","apres":" riddles","sur_":" of ","date":"en-GB","le":"","titre":"{Niveau} riddle no. {n}: {vers}","trouvee":[", solved with the hint",", solved in {k} tries",", solved first time"],"niveaux":[null,{"un":"Easy","des":"Easy","id":"easy"},{"un":"Tricky","des":"Tricky","id":"tricky"},{"un":"Hard","des":"Hard","id":"hard"},{"un":"Fiendish","des":"Fiendish","id":"fiendish"}],"vides":"the a an it is s am m are its","pluriel":"s$"};
 const RACINE = L.racine, NIVEAUX = L.niveaux;
 
 const balise = (n, plein) => `<span class="balise${plein ? ' pleine' : ''}">${n}</span>`;
@@ -31,11 +31,18 @@ const formulaire = e => `
   <output></output>
 </p>`;
 
-const solution = (n, e, trouvee, autre, jour) => {
+// L'avis du joueur, facultatif : la difficulté sur les quatre niveaux, la qualité sur cinq.
+const avis = s => '<div class="avis">' + [['d', 4, L.difficulte, k => NIVEAUX[k].un], ['q', 5, L.qualite, k => k + L.sur_ + 5]].map(([c, max, nom, dire]) =>
+  `<div role="group" aria-label="${nom}"><span aria-hidden="true">${nom}</span><span class="ronds">` +
+  Array.from({ length: max }, (_, i) => `<button type="button" class="rond${i < (s[c] || 0) ? ' pris' : ''}" data-avis="${c}${i + 1}" aria-pressed="${s[c] === i + 1}" title="${dire(i + 1)}"><span class="cache">${dire(i + 1)}</span></button>`).join('') +
+  '</span></div>').join('') + '</div>';
+
+const solution = (n, e, trouvee, autre, jour, s) => {
   return tete(n, e, trouvee, jour) +
     `<p class="mot" role="heading" aria-level="2" tabindex="-1">${e.mot.replace(/\b(le|la|les|de|et|the|der|die|das)\s/gi, '$1\u00a0').replace(/, /g, ',\u00a0').replace(/\S+-\S+/g, '<span class="bloc">$&</span>')}</p>` +
     `<ol class="vers">${e.vers.map((v, i) =>
       `<li><span>${v}</span>${e.sens[i] ? ` <b class="sens" style="--i:${i}">${e.sens[i]}</b>` : ''}</li>`).join('')}</ol>` +
+    avis(s) +
     `<p class="suite"><button type="button" class="lien" data-partage>${L.partager}</button>` +
     (autre ? `<a class="lien" href="${RACINE}${autre}/">${L.autre}</a>` : '') + `</p>`;
 };
@@ -254,12 +261,22 @@ const pistes = (liste, etat) => `<h1 class="cache">${L.toutesLes}</h1>` + [1, 2,
 
     const montrer = anime => {
       const s = etat[n];
-      main.innerHTML = solution(n, e, s.r === 't', autre(n), aujourdhui);
+      main.innerHTML = solution(n, e, s.r === 't', autre(n), aujourdhui, s);
       main.className = 'fini' + (anime ? ' vient' : '');
       ajuster();
       document.fonts.ready.then(ajuster);
       onresize = ajuster;
       $('[data-partage]').onclick = partager;
+      main.querySelectorAll('.rond').forEach(b => { b.onclick = donnerAvis; });
+    };
+
+    const donnerAvis = ({ currentTarget: b }) => {      // un second appui sur le même rond retire la note
+      const c = b.dataset.avis[0], v = +b.dataset.avis[1];
+      noter(n, { [c]: etat[n][c] === v ? 0 : v });
+      b.parentNode.querySelectorAll('.rond').forEach((x, i) => {
+        x.classList.toggle('pris', i < etat[n][c]);
+        x.setAttribute('aria-pressed', i + 1 === etat[n][c]);
+      });
     };
 
     const partager = async ({ currentTarget: b }) => {
