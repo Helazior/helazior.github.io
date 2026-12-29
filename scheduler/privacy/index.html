@@ -29,23 +29,36 @@ footer { margin-top:48px; color:var(--muted); font-size:14px }
 <nav><a href="#fr">Français</a><a href="#en">English</a></nav>
 <section id="fr" lang="fr">
 <h1>Politique de confidentialité — Scheduler</h1>
-<p><em>Dernière mise à jour : 9 novembre 2026</em></p>
-<p><strong>En bref : Scheduler ne collecte aucune donnée. Tout reste sur votre appareil — sauf si vous créez un compte (facultatif) pour synchroniser votre agenda entre vos appareils.</strong></p>
+<p><em>Dernière mise à jour : 24 décembre 2026</em></p>
+<p><strong>En bref : sans compte, Scheduler ne collecte rien et votre agenda reste sur votre appareil (et, si vous l'avez activée, dans votre sauvegarde Google). Avec un compte, facultatif, votre agenda est synchronisé entre vos appareils, et partagé avec les personnes que vous invitez.</strong></p>
 <h2>Données collectées</h2>
-<p>Aucune. L'application fonctionne hors ligne (exceptions : le plugin météo, facultatif et éteint par défaut, et l'aperçu des lieux, allumé par défaut et désactivable — voir plus bas) : elle ne transmet, ne collecte et ne partage <strong>aucune donnée personnelle ni donnée d'usage</strong>. Elle ne contient ni publicité, ni outil d'analyse (analytics), ni SDK tiers de suivi, et ne requiert aucun compte. Un compte est <strong>proposé, jamais imposé</strong> (« Utiliser hors ligne ») : voir « Compte et synchronisation ».</p>
+<p><strong>Sans compte, aucune</strong> : nous ne recevons rien. L'application fonctionne hors ligne (exceptions : le plugin météo, facultatif et éteint par défaut, et l'aperçu des lieux, allumé par défaut et désactivable — voir plus bas).</p>
+<p><strong>Avec un compte</strong>, proposé et jamais imposé (« Utiliser hors ligne ») : votre adresse e-mail et le contenu de votre agenda, uniquement pour le synchroniser et le partager à votre demande — voir « Compte et synchronisation » et « Listes partagées ».</p>
+<p>Dans les deux cas : ni publicité, ni outil d'analyse (analytics), ni SDK tiers de suivi, ni donnée d'usage.</p>
 <h2>Données stockées localement</h2>
-<p>Les tâches, routines et préférences que vous créez sont enregistrées <strong>uniquement sur votre appareil</strong>. Elles ne sont accessibles qu'à vous. Elles ne sont sauvegardées sur aucun serveur.</p>
+<p>Les tâches, notes, routines et préférences que vous créez sont enregistrées <strong>sur votre appareil</strong>. Sans compte, nous n'y avons aucun accès.</p>
+<p><strong>Sauvegarde Google</strong> : si la sauvegarde Android est activée sur votre téléphone (Réglages → Google → Sauvegarde), Android copie l'agenda et les préférences de l'application dans <strong>votre compte Google</strong>, pour les rendre sur un nouveau téléphone. Cette copie est faite par Google, selon ses propres règles ; nous n'y avons pas accès. Les photos et fichiers joints n'en font pas partie. Vous pouvez la désactiver ou l'effacer dans ces mêmes réglages.</p>
 <p>L'application tient aussi un <strong>journal technique local</strong> (utilisation des écrans, erreurs, plantages ; ni titres ni contenu de vos tâches) pour aider à corriger les bugs. Il ne quitte votre appareil que si <strong>vous</strong> choisissez de l'envoyer (Options → Aide → « Envoyer un rapport »).</p>
-<p>Les photos et fichiers que vous joignez à une note sont <strong>copiés dans l'espace privé de l'application</strong> sur votre appareil ; ils n'en sortent que si vous choisissez de partager la note.</p>
+<p>Les photos et fichiers que vous joignez à une note sont <strong>copiés dans l'espace privé de l'application</strong> sur votre appareil ; ils n'en sortent que si vous choisissez de partager la note, ou si vous transférez vos données directement d'un téléphone à un autre.</p>
+<p>Si vous remplacez l'agenda de l'appareil par celui d'un compte, l'agenda remplacé est gardé <strong>30 jours sur l'appareil</strong> pour pouvoir être repris (Options → Agendas et sauvegarde), puis effacé.</p>
 <h2 id="compte">Compte et synchronisation (facultatif)</h2>
 <p>Si vous choisissez « Se connecter », votre agenda est synchronisé entre vos appareils (application et site web) par l'intermédiaire de <strong>Supabase</strong> (hébergement dans l'Union européenne). Ce que cela implique :</p>
 <ul>
 <li><strong>Identifiant</strong> : votre adresse e-mail, uniquement pour vous envoyer un code de connexion à usage unique. Aucun mot de passe n'est stocké.</li>
 <li><strong>Données synchronisées</strong> : vos tâches, notes, listes et leurs réglages (noms, couleurs, créneaux). Les <strong>photos et fichiers joints ne sont pas envoyés</strong> et restent sur l'appareil. Le journal technique n'est jamais envoyé.</li>
-<li><strong>Protection</strong> : chaque compte ne peut lire et écrire que ses propres données, règle appliquée <strong>par la base de données elle-même</strong> (Row Level Security) et non par l'application. Le transport est chiffré (TLS) ; les données sont stockées chiffrées au repos par l'hébergeur, mais <strong>pas chiffrées de bout en bout</strong> : nous l'indiquons franchement, c'est une évolution prévue.</li>
-<li><strong>Aucun usage secondaire</strong> : pas d'analyse, pas de publicité, pas de partage. Les données ne servent qu'à la synchronisation.</li>
+<li><strong>Alertes</strong> : un appareil connecté envoie aussi au serveur les alertes de la semaine à venir (titre, texte et heure). Elles ne sont gardées que si vous avez activé les notifications du navigateur, pour vous prévenir site fermé ; elles passent alors, chiffrées, par le service de notification de votre navigateur (Google, Mozilla, Microsoft ou Apple). Sinon, elles sont aussitôt écartées. Une alerte est effacée au plus tard un jour environ après son heure.</li>
+<li><strong>Protection</strong> : chaque compte ne peut lire et écrire que ses propres données et les listes partagées dont il est membre, règle appliquée <strong>par la base de données elle-même</strong> (Row Level Security) et non par l'application. Le transport est chiffré (TLS) ; les données sont stockées chiffrées au repos par l'hébergeur, mais <strong>pas chiffrées de bout en bout</strong> : nous l'indiquons franchement, c'est une évolution prévue.</li>
+<li><strong>Aucun usage secondaire</strong> : pas d'analyse, pas de publicité, pas de vente. Les données ne servent qu'à la synchronisation et au partage que vous demandez.</li>
 <li><strong>Sortie</strong> : « Se déconnecter » arrête la synchronisation et garde une copie locale. <strong>« Supprimer mon compte »</strong> (Options → Compte, dans l'application ou sur le site <a href="https://helazior.com/scheduler">helazior.com/scheduler</a>) demande un code envoyé à votre adresse, pour que personne d'autre ne puisse le faire. Le compte est alors déconnecté de tous les appareils, et le compte et toutes ses données sont <strong>définitivement effacés du serveur 30 jours plus tard</strong> — délai pendant lequel il suffit de vous reconnecter pour annuler. Les listes que vous partagez en tant que propriétaire disparaissent alors pour leurs membres. Vous pouvez aussi nous écrire (adresse ci-dessous).</li>
 <li><strong>Changer d'adresse</strong> : Options → Compte → « Changer mon adresse e-mail » ; un code est envoyé à l'ancienne et à la nouvelle adresse, les deux sont nécessaires.</li>
+</ul>
+<h2 id="partage">Listes partagées (facultatif)</h2>
+<p>Avec un compte, vous pouvez partager une liste avec les personnes que vous invitez par leur adresse e-mail. Rien n'est partagé sans votre geste.</p>
+<ul>
+<li><strong>Ce que voient les membres</strong> : le nom de la liste, ses tâches (titre, détails, étapes, dates, état) et <strong>l'adresse e-mail de chaque membre</strong>. Tous peuvent modifier les tâches.</li>
+<li><strong>L'invitation</strong> : l'adresse que vous tapez est enregistrée sur le serveur, et cette personne, si elle a un compte à cette adresse, voit la vôtre et le nom de la liste. Elle doit aussi taper un code que vous lui transmettez vous-même. Une invitation expire au bout de 7 jours.</li>
+<li><strong>Ce qui reste à vous</strong> : vos autres listes, vos rappels, vos actions, vos photos et fichiers joints.</li>
+<li><strong>Arrêter</strong> : un membre peut quitter la liste ; son propriétaire peut retirer un membre ou arrêter le partage. La liste disparaît alors de leurs appareils connectés, mais nous ne pouvons pas reprendre ce qu'une personne a déjà lu ou copié.</li>
 </ul>
 <h2>Plugins facultatifs (météo, jour et nuit, aperçu des lieux)</h2>
 <p>Des ajouts d'affichage, dans Options → Plugins. La météo et « jour et nuit » sont <strong>éteints par défaut</strong>. Ils utilisent un <strong>lieu que vous choisissez vous-même en tapant le nom d'une ville</strong> : l'application ne demande ni n'utilise la localisation de votre appareil.</p>
@@ -57,7 +70,7 @@ footer { margin-top:48px; color:var(--muted); font-size:14px }
 <h2>Agendas de l'appareil</h2>
 <p>Si vous l'acceptez, l'application peut <strong>lire</strong> les agendas de votre téléphone (autorisation « Agenda ») pour afficher vos rendez-vous à côté de vos tâches. Cette lecture se fait <strong>sur l'appareil</strong> : l'application n'écrit jamais dans vos agendas, et rien n'est transmis.</p>
 <h2>Autorisations liées aux actions de tâche</h2>
-<p>Certaines actions facultatives qu'on peut attacher à une tâche demandent une autorisation Android, proposée au moment où vous ajoutez l'action, jamais avant :</p>
+<p>Certaines actions facultatives qu'on peut attacher à une tâche demandent une autorisation Android, proposée au moment où vous ajoutez l'action, jamais avant. « Verrouiller l'écran », « Bloquer des apps » et « Bloquer des sites » ne sont pas dans la version actuelle du Play Store.</p>
 <ul>
 <li><strong>Verrouiller l'écran</strong> : administrateur d'appareil, avec la seule politique « verrouiller l'écran ».</li>
 <li><strong>Ne pas déranger</strong> : accès aux règles de notification, pour poser et retirer le mode « priorité ».</li>
@@ -66,35 +79,48 @@ footer { margin-top:48px; color:var(--muted); font-size:14px }
 <li><strong>Bloquer des sites</strong> : un <strong>VPN local</strong> qui ne quitte pas l'appareil. Pendant un blocage, les requêtes DNS du téléphone passent par l'application, qui refuse les domaines bloqués et relaie les autres vers les résolveurs publics de Cloudflare (1.1.1.1) et Google (8.8.8.8). Aucun autre trafic n'est intercepté, rien n'est journalisé ; hors blocage, le VPN est arrêté.</li>
 </ul>
 <h2>Notifications</h2>
-<p>Les notifications (début de tâche, rappels) sont générées <strong>localement</strong> par l'application, sur votre appareil. Aucune information n'est envoyée à l'extérieur pour les produire. Vous pouvez les désactiver à tout moment dans les réglages Android.</p>
+<p>Sur votre téléphone, les notifications (début de tâche, rappels) sont produites <strong>par l'application elle-même</strong>. Seules les notifications du navigateur, site fermé, passent par le serveur : voir « Alertes » dans « Compte et synchronisation ». Vous pouvez les désactiver à tout moment dans les réglages d'Android ou du navigateur.</p>
 <h2 id="suppression">Suppression des données</h2>
-<p>Sans compte, vos données sont exclusivement locales : <strong>désinstaller l'application supprime définitivement l'ensemble de vos données</strong>. Avec un compte, « Supprimer mon compte » efface le compte et ses données du serveur après un délai de 30 jours, annulable en se reconnectant (voir « Compte et synchronisation »).</p>
+<p>Sans compte, <strong>désinstaller l'application efface ses données de votre appareil</strong> ; si la sauvegarde Google est activée, sa copie s'efface depuis les réglages de votre compte Google. Avec un compte, « Supprimer mon compte » efface le compte et ses données du serveur après un délai de 30 jours, annulable en se reconnectant (voir « Compte et synchronisation »).</p>
 <h2>Enfants</h2>
-<p>L'application ne collectant aucune donnée, elle ne collecte a fortiori aucune donnée concernant des mineurs.</p>
+<p>L'application ne s'adresse pas spécialement aux enfants. Sans compte, elle ne collecte aucune donnée, quel que soit l'âge. Si un enfant a créé un compte sans l'accord d'un parent, écrivez-nous : nous l'effacerons.</p>
 <h2>Modifications</h2>
-<p>Toute évolution de cette politique (par exemple si une future version proposait une sauvegarde en ligne optionnelle) sera publiée sur cette page avant d'entrer en vigueur, et les nouvelles fonctionnalités concernées resteraient facultatives et explicites.</p>
+<p>Toute évolution de cette politique sera publiée sur cette page avant d'entrer en vigueur.</p>
 <h2>Contact</h2>
 <p>Pour toute question : <strong><a href="mailto:clementgindrier@gmail.com">clementgindrier@gmail.com</a></strong></p>
 </section>
 <section id="en" lang="en">
 <h1>Privacy Policy — Scheduler</h1>
-<p><em>Last updated: November 9, 2026</em></p>
-<p><strong>In short: Scheduler collects no data. Everything stays on your device — unless you create an (optional) account to sync your agenda across your devices.</strong></p>
+<p><em>Last updated: December 24, 2026</em></p>
+<p><strong>In short: without an account, Scheduler collects nothing and your agenda stays on your device (and, if you turned it on, in your Google backup). With an account, which is optional, your agenda is synced across your devices and shared with the people you invite.</strong></p>
 <h2>Data we collect</h2>
-<p>None. The app works offline (exceptions: the weather plugin, optional and off by default, and place previews, on by default and can be turned off — see below): it does not transmit, collect, or share <strong>any personal data or usage data</strong>. It contains no ads, no analytics, no third-party tracking SDKs, and requires no account. An account is <strong>offered, never required</strong> (“Use offline”): see “Account and sync”.</p>
+<p><strong>Without an account, none</strong>: we receive nothing. The app works offline (exceptions: the weather plugin, optional and off by default, and place previews, on by default and can be turned off — see below).</p>
+<p><strong>With an account</strong>, offered and never required (“Use offline”): your email address and the content of your agenda, only to sync it and to share it when you ask — see “Account and sync” and “Shared lists”.</p>
+<p>In both cases: no ads, no analytics, no third-party tracking SDKs, no usage data.</p>
 <h2>Data stored locally</h2>
-<p>The tasks, routines, and preferences you create are stored <strong>only on your device</strong>. They are accessible to you alone and are not backed up to any server.</p>
+<p>The tasks, notes, routines, and preferences you create are stored <strong>on your device</strong>. Without an account, we have no access to them.</p>
+<p><strong>Google backup</strong>: if Android backup is turned on on your phone (Settings → Google → Backup), Android copies the app's agenda and preferences to <strong>your Google account</strong>, to bring them back on a new phone. Google makes this copy, under its own terms; we have no access to it. Attached photos and files are not part of it. You can turn it off or delete it in those same settings.</p>
 <p>The app also keeps a <strong>local technical log</strong> (screens used, errors, crashes; no task titles or content) to help fix bugs. It leaves your device only if <strong>you</strong> choose to send it (Options → Help → "Send a report").</p>
-<p>Photos and files you attach to a note are <strong>copied into the app's private storage</strong> on your device; they leave it only if you choose to share the note.</p>
+<p>Photos and files you attach to a note are <strong>copied into the app's private storage</strong> on your device; they leave it only if you choose to share the note, or if you transfer your data directly from one phone to another.</p>
+<p>If you replace the device's agenda with an account's, the replaced agenda is kept <strong>on the device for 30 days</strong> so that you can bring it back (Settings → Calendars and backup), then deleted.</p>
 <h2 id="account">Account and sync (optional)</h2>
 <p>If you choose “Sign in”, your agenda is synced across your devices (app and website) through <strong>Supabase</strong> (hosted in the European Union). What this means:</p>
 <ul>
 <li><strong>Identifier</strong>: your email address, used only to send you a one-time sign-in code. No password is stored.</li>
 <li><strong>Synced data</strong>: your tasks, notes, lists and their settings (names, colors, time slots). <strong>Attached photos and files are not uploaded</strong> and stay on the device. The technical log is never uploaded.</li>
-<li><strong>Protection</strong>: each account can only read and write its own data, a rule enforced <strong>by the database itself</strong> (Row Level Security), not by the app. Transport is encrypted (TLS); data is encrypted at rest by the host, but <strong>not end-to-end encrypted</strong> — we say so plainly; it is a planned evolution.</li>
-<li><strong>No secondary use</strong>: no analytics, no ads, no sharing. The data is used for sync only.</li>
+<li><strong>Alerts</strong>: a signed-in device also sends the server the alerts of the week ahead (title, text and time). They are kept only if you turned on browser notifications, to alert you while the site is closed; they then travel, encrypted, through your browser's push service (Google, Mozilla, Microsoft or Apple). Otherwise they are discarded at once. An alert is deleted at the latest about one day after its time.</li>
+<li><strong>Protection</strong>: each account can only read and write its own data and the shared lists it belongs to, a rule enforced <strong>by the database itself</strong> (Row Level Security), not by the app. Transport is encrypted (TLS); data is encrypted at rest by the host, but <strong>not end-to-end encrypted</strong> — we say so plainly; it is a planned evolution.</li>
+<li><strong>No secondary use</strong>: no analytics, no ads, no selling. The data is used only for sync and for the sharing you ask for.</li>
 <li><strong>Leaving</strong>: “Sign out” stops syncing and keeps a local copy. <strong>“Delete my account”</strong> (Settings → Account, in the app or on the website <a href="https://helazior.com/scheduler">helazior.com/scheduler</a>) asks for a code sent to your address, so that nobody else can do it. The account is then signed out of every device, and the account and all its data are <strong>permanently erased from the server 30 days later</strong> — during that period, simply signing in again cancels the deletion. Lists you share as their owner then disappear for their members. You can also write to us (address below).</li>
 <li><strong>Changing your address</strong>: Settings → Account → “Change my email address”; a code is sent to both the old and the new address, and both are required.</li>
+</ul>
+<h2 id="sharing">Shared lists (optional)</h2>
+<p>With an account, you can share a list with people you invite by email address. Nothing is shared unless you do so.</p>
+<ul>
+<li><strong>What members see</strong>: the list's name, its tasks (title, details, steps, dates, status) and <strong>every member's email address</strong>. All of them can edit the tasks.</li>
+<li><strong>The invitation</strong>: the address you type is stored on the server, and that person, if they have an account with that address, sees yours and the list's name. They must also type a code that you give them yourself. An invitation expires after 7 days.</li>
+<li><strong>What stays yours</strong>: your other lists, your reminders, your actions, your attached photos and files.</li>
+<li><strong>Stopping</strong>: a member can leave the list; its owner can remove a member or stop sharing. The list then disappears from their signed-in devices, but we cannot take back what someone has already read or copied.</li>
 </ul>
 <h2>Optional plugins (weather, day and night, place previews)</h2>
 <p>Display add-ons, in Settings → Plugins. Weather and “day and night” are <strong>off by default</strong>. They use a <strong>place you choose yourself by typing a city name</strong>: the app never requests or uses your device's location.</p>
@@ -106,7 +132,7 @@ footer { margin-top:48px; color:var(--muted); font-size:14px }
 <h2>Device calendars</h2>
 <p>If you allow it, the app can <strong>read</strong> your phone's calendars (“Calendar” permission) to show your appointments next to your tasks. This happens <strong>on the device</strong>: the app never writes to your calendars, and nothing is transmitted.</p>
 <h2>Permissions used by task actions</h2>
-<p>Some optional actions you can attach to a task require an Android permission, requested when you add the action and never before:</p>
+<p>Some optional actions you can attach to a task require an Android permission, requested when you add the action and never before. “Lock the screen”, “Block apps” and “Block websites” are not in the current Play Store version.</p>
 <ul>
 <li><strong>Lock the screen</strong>: device administrator, with the single “lock screen” policy.</li>
 <li><strong>Do not disturb</strong>: notification policy access, to set and clear “priority” mode.</li>
@@ -115,13 +141,13 @@ footer { margin-top:48px; color:var(--muted); font-size:14px }
 <li><strong>Block websites</strong>: a <strong>local VPN</strong> that never leaves the device. During a block, the phone's DNS queries go through the app, which refuses blocked domains and relays the others to the public resolvers of Cloudflare (1.1.1.1) and Google (8.8.8.8). No other traffic is intercepted, nothing is logged; outside a block, the VPN is stopped.</li>
 </ul>
 <h2>Notifications</h2>
-<p>Notifications (task start, reminders) are generated <strong>locally</strong> by the app, on your device. No information is sent anywhere to produce them. You can disable them at any time in Android settings.</p>
+<p>On your phone, notifications (task start, reminders) are produced <strong>by the app itself</strong>. Only browser notifications, while the site is closed, go through the server: see “Alerts” in “Account and sync”. You can disable them at any time in Android or browser settings.</p>
 <h2 id="deletion">Data deletion</h2>
-<p>Without an account your data is exclusively local: <strong>uninstalling the app permanently deletes all of your data</strong>. With an account, “Delete my account” erases the account and its server data after a 30-day delay, which signing in again cancels (see “Account and sync”).</p>
+<p>Without an account, <strong>uninstalling the app erases its data from your device</strong>; if Google backup is on, its copy is deleted from your Google account settings. With an account, “Delete my account” erases the account and its server data after a 30-day delay, which signing in again cancels (see “Account and sync”).</p>
 <h2>Children</h2>
-<p>As the app collects no data at all, it collects no data from children either.</p>
+<p>The app is not specifically aimed at children. Without an account it collects no data, at any age. If a child created an account without a parent's consent, write to us and we will delete it.</p>
 <h2>Changes</h2>
-<p>Any change to this policy (for instance, if a future version offered optional online backup) will be published on this page before taking effect, and any such feature would remain optional and explicit.</p>
+<p>Any change to this policy will be published on this page before taking effect.</p>
 <h2>Contact</h2>
 <p>Questions: <strong><a href="mailto:clementgindrier@gmail.com">clementgindrier@gmail.com</a></strong></p>
 </section>
